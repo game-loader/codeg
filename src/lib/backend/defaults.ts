@@ -12,6 +12,7 @@ export const defaultBackendPlatform: BackendPlatform = {
   onTransportReady: (callback) => platform.onTransportReady(callback),
   getEventStream: () => platform.getEventStream(),
   openUrl: (url) => platform.openUrl(url),
+  openLocalFile: (path) => platform.openLocalFile(path),
   openPath: (path) => platform.openPath(path),
   revealItemInDir: (path) => platform.revealItemInDir(path),
   openFileDialog: (options) => platform.openFileDialog(options),

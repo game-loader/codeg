@@ -29,6 +29,10 @@ import {
   duplicateActiveSourceLabel,
   type DuplicateActiveSource,
 } from "./task-restart-guard"
+import {
+  canContinueSession,
+  TaskRequeueSessionSelect,
+} from "./task-requeue-session-select"
 import type { WorkTask } from "@/lib/types"
 
 export type TaskRestartKind = "retry" | "requeue"
@@ -79,6 +83,8 @@ export function TaskRestartDialog({
   const submittingRef = useRef(false)
   /** Set when the resurrection guard refused — see `submit`'s catch. */
   const [duplicate, setDuplicate] = useState<DuplicateActiveSource | null>(null)
+  /** Requeue only: resume the canceled session (the default) or start over. */
+  const [continueSession, setContinueSession] = useState(true)
 
   // A fresh box per open — a note belongs to one restart, not to the next.
   useEffect(() => {
@@ -89,6 +95,7 @@ export function TaskRestartDialog({
     setText("")
     setSubmitting(false)
     setDuplicate(null)
+    setContinueSession(true)
     /* eslint-enable react-hooks/set-state-in-effect */
     submittingRef.current = false
   }, [open, task])
@@ -103,6 +110,9 @@ export function TaskRestartDialog({
     conversationAgentType: null,
     folders: allFolders,
   })
+
+  // Only a requeue chooses, and only when there is a session to continue.
+  const offerSessionChoice = kind === "requeue" && canContinueSession(task)
 
   const submit = async (allowDuplicateSource = false) => {
     // Straight from the editor: reference badges serialize to their inline
@@ -136,7 +146,8 @@ export function TaskRestartDialog({
           task.id,
           note,
           blocks,
-          allowDuplicateSource
+          allowDuplicateSource,
+          offerSessionChoice && continueSession
         )
       }
       onOpenChange(false)
@@ -204,7 +215,15 @@ export function TaskRestartDialog({
           </p>
         ) : null}
 
-        <DialogFooter>
+        <DialogFooter className="sm:items-center">
+          {offerSessionChoice ? (
+            <TaskRequeueSessionSelect
+              value={continueSession}
+              onChange={setContinueSession}
+              disabled={submitting}
+              className="sm:me-auto"
+            />
+          ) : null}
           <Button
             type="button"
             variant="ghost"

@@ -53,6 +53,9 @@ export const ACTIVITY_GAP_MS = 400
 /** How often it is read while the window is shown. */
 export const ACTIVITY_POLL_MS = 10_000
 const WORK_TASK_CHANGED_EVENT = "task://changed"
+/** A session's request raised or answered (the backend's global
+ *  side-channel, 7.5). */
+const ACTIVITY_ASKS_EVENT = "activity://asks"
 
 /** The rows of a timeline change that can be in the activity: cards, asks,
  *  handed-out work and its results. */
@@ -219,6 +222,7 @@ function createActivityRuntime(client: BackendClient | null) {
       })
     )
     hold(platform.subscribe(WORK_TASK_CHANGED_EVENT, () => request()))
+    hold(platform.subscribe(ACTIVITY_ASKS_EVENT, () => request()))
     try {
       const off = platform.onTransportReconnect(() => request())
       if (off) offs.push(off)
@@ -364,6 +368,21 @@ export function useActivityRead(
   }, [active, mark, runtime])
   const read = useStore(runtime.store, (s) => s.reads[botKey(bot)])
   return active && read != null ? read : null
+}
+
+/** Whether the card on timeline row `rowId` can be ignored as it stands —
+ *  `"open"` — or was (`"ignored"`), as the last read of `bot`'s activity
+ *  says; `"unsupported"` before one is read, or from a codeg that cannot.
+ *  Without holding a read of its own (the page's list holds one). */
+export function useCardIgnore(
+  bot: number | null,
+  rowId: number
+): "open" | "ignored" | "unsupported" {
+  return usePersonalAgentActivity((s) => {
+    const view = s.reads[botKey(bot)]?.view
+    if (!view?.capabilities?.includes("card_ignore")) return "unsupported"
+    return view.ignored_cards?.includes(rowId) ? "ignored" : "open"
+  })
 }
 
 /** Tests: forget every holder and what was read. */

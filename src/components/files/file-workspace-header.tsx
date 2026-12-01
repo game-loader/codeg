@@ -79,6 +79,7 @@ export function FileWorkspaceHeader() {
   }).workspace
 
   const t = useTranslations("Folder.fileWorkspace")
+  const tFileActions = useTranslations("Folder.chat.fileActions")
   // Copying a path is the file tree's own menu row, word for word — same
   // action, same wording, no second set of strings to keep in step.
   const tFileTree = useTranslations("Folder.fileTreeTab")
@@ -126,7 +127,9 @@ export function FileWorkspaceHeader() {
     (activeFileTab.language === "markdown" ||
       isHtmlPreviewable(activeFileTab.path))
   const canOpenInBrowser =
-    activeFileTab.kind === "file" && isHtmlPreviewable(activeFileTab.path)
+    activeFileTab.kind === "file" &&
+    isHtmlPreviewable(activeFileTab.path) &&
+    backendPlatform.isLocalDesktop()
   const isPreviewActive =
     canPreview && activeFileTabId
       ? previewFileTabIds.has(activeFileTabId)
@@ -303,8 +306,11 @@ export function FileWorkspaceHeader() {
               {canOpenInBrowser && path && (
                 <DropdownMenuItem
                   onSelect={() => {
-                    // File tab paths are absolute — hand it straight to the OS.
-                    backendPlatform.openPath(path).catch(() => {})
+                    void backendPlatform.openLocalFile(path).catch((error) => {
+                      toast.error(tFileActions("openFailed"), {
+                        description: toErrorMessage(error),
+                      })
+                    })
                   }}
                 >
                   <ExternalLink />

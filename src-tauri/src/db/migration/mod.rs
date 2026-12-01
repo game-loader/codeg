@@ -66,6 +66,8 @@ mod m20261123_000001_conversation_selector_state;
 mod m20261125_000001_personal_agent;
 mod m20261125_000002_personal_agent_item_closure;
 mod m20261125_000003_personal_agent_indexes;
+mod m20261128_000001_personal_agent_watch_error_kind;
+mod m20261130_000001_model_provider_protocols;
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -138,6 +140,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261125_000001_personal_agent::Migration),
             Box::new(m20261125_000002_personal_agent_item_closure::Migration),
             Box::new(m20261125_000003_personal_agent_indexes::Migration),
+            Box::new(m20261128_000001_personal_agent_watch_error_kind::Migration),
+            Box::new(m20261130_000001_model_provider_protocols::Migration),
         ]
     }
 }
@@ -194,6 +198,10 @@ mod integration_tests {
         "m20261125_000002_personal_agent_item_closure",
         "m20261125_000003_personal_agent_indexes",
     ];
+    const UPSTREAM_0_50_MIGRATIONS: &[&str] = &[
+        "m20261128_000001_personal_agent_watch_error_kind",
+        "m20261130_000001_model_provider_protocols",
+    ];
     const CUSTOM_MIGRATIONS: &[&str] = &[
         "m20260920_000001_academic",
         "m20261011_000001_remote_connection_revision",
@@ -205,7 +213,11 @@ mod integration_tests {
         fn migrations() -> Vec<Box<dyn MigrationTrait>> {
             Migrator::migrations()
                 .into_iter()
-                .filter(|migration| !UPSTREAM_0_49_MIGRATIONS.contains(&migration.name()))
+                .filter(|migration| {
+                    let name = migration.name();
+                    !UPSTREAM_0_49_MIGRATIONS.contains(&name)
+                        && !UPSTREAM_0_50_MIGRATIONS.contains(&name)
+                })
                 .collect()
         }
     }
@@ -229,7 +241,10 @@ mod integration_tests {
         fn migrations() -> Vec<Box<dyn MigrationTrait>> {
             Migrator::migrations()
                 .into_iter()
-                .filter(|migration| !CUSTOM_MIGRATIONS.contains(&migration.name()))
+                .filter(|migration| {
+                    let name = migration.name();
+                    !CUSTOM_MIGRATIONS.contains(&name) && !UPSTREAM_0_50_MIGRATIONS.contains(&name)
+                })
                 .collect()
         }
     }
@@ -243,6 +258,14 @@ mod integration_tests {
         assert!(manager.has_table("academic_conversation").await.unwrap());
         assert!(manager.has_table("personal_agent").await.unwrap());
         assert!(manager.has_column("conversation", "bot_uid").await.unwrap());
+        assert!(manager
+            .has_column("personal_agent_watch", "last_error_kind")
+            .await
+            .unwrap());
+        assert!(manager
+            .has_column("model_provider", "endpoints_json")
+            .await
+            .unwrap());
         assert!(manager
             .has_column("remote_workspace_connection", "config_revision")
             .await

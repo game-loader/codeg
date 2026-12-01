@@ -25,6 +25,9 @@ interface TaskCancelDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   task: WorkTask | null
+  /** Cancel only the run this was opened on (`task.run_seq` then): one run
+   *  again since is left running. Unset: whatever runs when it is sent. */
+  expectRunSeq?: number
 }
 
 /**
@@ -52,6 +55,7 @@ export function TaskCancelDialog({
   open,
   onOpenChange,
   task,
+  expectRunSeq,
 }: TaskCancelDialogProps) {
   const backendApi = useBackendApi()
 
@@ -78,11 +82,16 @@ export function TaskCancelDialog({
     if (!task) return
     setSubmitting(true)
     try {
-      await backendApi.workTaskCancel(
-        task.id,
-        reason.trim() || null,
-        hasWorktree && deleteWorktree
-      )
+      const cancelReason = reason.trim() || null
+      const cleanup = hasWorktree && deleteWorktree
+      await (expectRunSeq === undefined
+        ? backendApi.workTaskCancel(task.id, cancelReason, cleanup)
+        : backendApi.workTaskCancel(
+            task.id,
+            cancelReason,
+            cleanup,
+            expectRunSeq
+          ))
       onOpenChange(false)
     } catch (e) {
       toast.error(toErrorMessage(e))

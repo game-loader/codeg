@@ -9,7 +9,9 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { BackendClientProvider } from "@/contexts/backend-client-context"
 import enMessages from "@/i18n/messages/en.json"
+import type { BackendClient } from "@/lib/backend/types"
 import type { WorkTask } from "@/lib/types"
 
 const cancelMock = vi.fn().mockResolvedValue(undefined)
@@ -62,6 +64,31 @@ describe("TaskCancelDialog", () => {
     // No reason is still a legitimate stop — the confirm is never blocked.
     await userEvent.click(screen.getByRole("button", { name: "Cancel task" }))
     await waitFor(() => expect(cancelMock).toHaveBeenCalledWith(7, null, false))
+  })
+
+  it("cancels the captured run on the dialog's backend", async () => {
+    const remoteCancel = vi.fn().mockResolvedValue(undefined)
+    const client = {
+      key: "remote:1",
+      api: { workTaskCancel: remoteCancel },
+    } as unknown as BackendClient
+    render(
+      <BackendClientProvider client={client}>
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <TaskCancelDialog
+            open
+            onOpenChange={() => {}}
+            task={task({ run_seq: 4 })}
+            expectRunSeq={3}
+          />
+        </NextIntlClientProvider>
+      </BackendClientProvider>
+    )
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }))
+    await waitFor(() =>
+      expect(remoteCancel).toHaveBeenCalledWith(7, null, false, 3)
+    )
+    expect(cancelMock).not.toHaveBeenCalled()
   })
 
   it("treats a whitespace-only reason as none", async () => {

@@ -9,8 +9,8 @@ const mocks = vi.hoisted(() => ({
   activeFileTab: null as FileWorkspaceTab | null,
   previewFileTabIds: new Set<string>(),
   toggleFileTabPreview: vi.fn(),
-  // Returns a promise in both runtimes — the caller attaches a `.catch`.
-  openPath: vi.fn(() => Promise.resolve()),
+  isLocalDesktop: vi.fn(() => true),
+  openLocalFile: vi.fn(() => Promise.resolve()),
   allFolders: [] as { id: number; path: string }[],
   downloadWorkspaceFile: vi.fn(),
   isWorkspaceFileApiAvailable: vi.fn(() => true),
@@ -33,7 +33,10 @@ vi.mock("@/components/files/file-path-breadcrumb", () => ({
     <span>{fileName}</span>
   ),
 }))
-vi.mock("@/lib/platform", () => ({ openPath: mocks.openPath }))
+vi.mock("@/lib/platform", () => ({
+  isLocalDesktop: mocks.isLocalDesktop,
+  openLocalFile: mocks.openLocalFile,
+}))
 vi.mock("@/lib/api", () => ({
   downloadWorkspaceFile: mocks.downloadWorkspaceFile,
   isWorkspaceFileApiAvailable: mocks.isWorkspaceFileApiAvailable,
@@ -137,6 +140,7 @@ beforeEach(() => {
   mocks.activeFileTab = null
   mocks.previewFileTabIds = new Set<string>()
   mocks.allFolders = [{ id: 1, path: "/repo" }]
+  mocks.isLocalDesktop.mockReturnValue(true)
   mocks.downloadWorkspaceFile.mockReset()
   mocks.downloadWorkspaceFile.mockResolvedValue({ status: "started" })
   mocks.isWorkspaceFileApiAvailable.mockReset()
@@ -198,7 +202,17 @@ describe("FileWorkspaceHeader — the more menu", () => {
     await act(async () => {
       screen.getByRole("menuitem", { name: "Open in system browser" }).click()
     })
-    expect(mocks.openPath).toHaveBeenCalledWith("/repo/index.html")
+    expect(mocks.openLocalFile).toHaveBeenCalledWith("/repo/index.html")
+  })
+
+  it("hides the system browser row when another backend owns the HTML file", async () => {
+    mocks.activeFileTab = htmlTab()
+    mocks.isLocalDesktop.mockReturnValue(false)
+    renderHeader()
+    await openMoreMenu()
+    expect(
+      screen.queryByRole("menuitem", { name: "Open in system browser" })
+    ).toBeNull()
   })
 
   it("offers nothing to open for a file the system browser can't show", async () => {

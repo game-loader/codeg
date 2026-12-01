@@ -38,8 +38,6 @@ import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 
 import type {
-  LeakedTempReclaim,
-  LeakedTempScan,
   AgentType,
   CliAccessStatus,
   CliToolStatus,
@@ -271,6 +269,9 @@ import type {
   ChannelStatusInfo,
   ChatChannelMessageLog,
   WebhookConfig,
+  ProviderEndpoint,
+  ProviderModelEntry,
+  ProviderProtocol,
   ModelProviderInfo,
   UpdateModelProviderResult,
   OpencodePluginList,
@@ -352,6 +353,37 @@ export interface CreateAskConversationResult {
   parentConversationId: number
 }
 
+/** A provider binding as `acp_update_agent_env` takes it: the provider, the
+ *  format to talk it in (the agent's first one it serves when null), and the
+ *  agent's own model value for it. */
+export interface ProviderBindingArgs {
+  modelProviderId: number
+  modelProviderProtocol: ProviderProtocol | null
+  modelProviderModel: string | null
+}
+
+export interface ModelProviderInput {
+  name: string
+  apiKey: string
+  endpoints: ProviderEndpoint[]
+  models?: ProviderModelEntry[]
+  presetId?: string | null
+}
+
+/** What merging a watched pull request from the activity came to. */
+export interface PrMergeOutcome {
+  outcome:
+    | "merging"
+    | "merged"
+    | "failed"
+    | "asked"
+    | "refused"
+    | "unread"
+    | "changed"
+  notice_id?: number
+  why?: string
+}
+
 /** What the owner can answer on a native card. */
 export type NoticeAction =
   | "accept"
@@ -365,6 +397,9 @@ export type NoticeAction =
   | "snooze:1h"
   | "snooze:tomorrow"
   | "hand_over"
+  // [Hand again] on the activity (6.5): a reminder handed over before,
+  // whose assistant's turn on it is over.
+  | "hand_again"
   | `accept:${string}`
   | "skip"
   | "hand"
@@ -464,49 +499,25 @@ export type PiProjectTrustState = {
 }
 
 /**
- * What one settings.json sync did. Mirrors `AntigravitySyncReport` in
- * src-tauri/src/acp/connection.rs.
- *
- * `skipped` is the one that matters: the file was left as it was, so the
- * agent's auth is NOT what the panel now shows, and `reason` says why in the
- * same words the log uses.
- */
-export type AntigravitySyncReport = {
-  path: string
-  status: "written" | "already_current" | "skipped"
-  reason: string | null
-}
-
-/**
  * Step one of a browser-free Antigravity sign-in. Mirrors
- * `AntigravityLoginStart` in src-tauri/src/acp/antigravity_login.rs, as a union
- * on `alreadySignedIn` — the agent may hold a still-usable token, in which case
- * it authenticates on the spot and there is no link and nothing to complete.
+ * `AntigravityLoginStart` in src-tauri/src/acp/antigravity_login.rs.
+ * `agy acp --login` always asks for consent, so there is always a link.
  */
-export type AntigravityLoginStart =
-  | {
-      alreadySignedIn: true
-      handle: null
-      authUrl: null
-      redirectUri: null
-      methodId: string
-      expiresInSecs: number
-    }
-  | {
-      alreadySignedIn: false
-      /** Opaque id for this attempt; pass it back to finish/cancel. */
-      handle: string
-      /** The Google consent URL — open it in any browser, on any machine. */
-      authUrl: string
-      /**
-       * Where the browser will be redirected and fail to connect. Shown so the
-       * dead page reads as an expected step rather than a broken login.
-       */
-      redirectUri: string
-      methodId: string
-      /** Antigravity stops waiting after this many seconds. */
-      expiresInSecs: number
-    }
+export type AntigravityLoginStart = {
+  /** Opaque id for this attempt; pass it back to finish/cancel. */
+  handle: string
+  /** The Google consent URL — open it in any browser, on any machine. */
+  authUrl: string
+  /**
+   * Where the browser lands after consent. The CLI asks the user to paste
+   * that address (or the code) back, so the panel shows it as the expected
+   * next step.
+   */
+  redirectUri: string
+  methodId: string
+  /** codeg ends the waiting sign-in after this many seconds. */
+  expiresInSecs: number
+}
 
 /** Step two's answer. Mirrors `AntigravityLoginOutcome` in the same file. */
 export type AntigravityLoginOutcome = {
@@ -515,13 +526,11 @@ export type AntigravityLoginOutcome = {
   message: string | null
   /**
    * Whether the same link still works. True only when codeg rejected the paste
-   * itself — the agent never saw it, so the consent already given is still good
-   * and only the paste needs fixing. False once the redirect went out: the
-   * agent's listener answers exactly one request.
+   * itself — the CLI never saw it, so the consent already given is still good
+   * and only the paste needs fixing. False once the code went out:
+   * `agy acp --login` consumes it and exits.
    */
   retryable: boolean
-  /** Where the credential landed, when codeg can name the file. */
-  credentialPath: string | null
 }
 
 /** One decision recorded in pi's `trust.json`. */
@@ -1632,21 +1641,6 @@ export function createBackendApi(binding: BackendApiBinding) {
     return transport.call("acp_clear_binary_cache", { agentType })
   }
 
-  /** Read-only scan of the system temp dir for pre-isolation launch leftovers. */
-  async function acpScanLeakedTemp(): Promise<LeakedTempScan> {
-    return transport.call("acp_scan_leaked_temp", {})
-  }
-
-  /**
-   * Delete leaked temp artifacts. The backend re-validates every path
-   * immediately before deleting — this list is never trusted as-is.
-   */
-  async function acpReclaimLeakedTemp(
-    paths: string[]
-  ): Promise<LeakedTempReclaim> {
-    return transport.call("acp_reclaim_leaked_temp", { paths })
-  }
-
   async function acpDownloadAgentBinary(
     agentType: AgentType,
     taskId: string,
@@ -1737,14 +1731,17 @@ export function createBackendApi(binding: BackendApiBinding) {
     params: {
       enabled: boolean
       env: Record<string, string>
-      modelProviderId?: number | null
+      /** The provider to bind; absent or null unbinds. */
+      binding?: ProviderBindingArgs | null
     }
   ): Promise<number> {
     return transport.call("acp_update_agent_env", {
       agentType,
       enabled: params.enabled,
       env: params.env,
-      modelProviderId: params.modelProviderId ?? null,
+      modelProviderId: params.binding?.modelProviderId ?? null,
+      modelProviderProtocol: params.binding?.modelProviderProtocol ?? null,
+      modelProviderModel: params.binding?.modelProviderModel ?? null,
     })
   }
 
@@ -2021,37 +2018,18 @@ export function createBackendApi(binding: BackendApiBinding) {
   }
 
   /**
-   * Write the saved Antigravity auth choice into the ACP server's settings.json
-   * and report what happened.
-   *
-   * Call it right after saving the env row. The row is not what authenticates
-   * Antigravity — `<GEMINI_HOME>/antigravity-acp/settings.json` is — and the file
-   * can legitimately refuse to be rewritten (Hjson with comments, an `auth` key
-   * that is not an object). Reporting "saved" without asking would be claiming
-   * something that never happened: the launch would go on using the OLD
-   * auth.type with the NEW method's credentials scrubbed out from under it.
-   */
-  async function acpSyncAntigravitySettings(): Promise<AntigravitySyncReport> {
-    return transport.call("acp_sync_antigravity_settings", {})
-  }
-
-  /**
    * Begin signing in to Antigravity on a machine with no browser.
    *
-   * Antigravity authenticates through a loopback browser flow the AGENT runs, so
-   * on a headless server (codeg deployed on Linux, no desktop) the first session
-   * opens a browser that does not exist and then blocks for five minutes. This
-   * runs the same flow out of band and hands back the link, so the consent can
-   * happen in whatever browser the user does have.
+   * `agy acp --login` prints a Google consent URL and waits on stdin for the
+   * authorization code. The backend spawns that child, scrapes the link, and
+   * hands it back so the consent can happen in whatever browser the user has.
    */
   async function acpAntigravityLoginStart(
     methodId: string
   ): Promise<AntigravityLoginStart> {
-    // The backend spawns the agent and waits for it: up to 60s for `initialize`
-    // (CPython inside a PAR, unpacked on first run) plus 90s for the printed
-    // link. The transport defaults — 60s on web, 30s through the remote-desktop
-    // proxy — would abort with "Request timed out" while that child is still
-    // starting, so the ceiling has to clear the backend's own with a margin.
+    // The backend spawns `agy acp --login` and waits up to 20s for the printed
+    // link. The remote-desktop proxy's 30s default leaves little margin on a
+    // loaded machine, so the ceiling clears the backend's own generously.
     return transport.call(
       "acp_antigravity_login_start",
       { methodId },
@@ -2060,21 +2038,17 @@ export function createBackendApi(binding: BackendApiBinding) {
   }
 
   /**
-   * Finish that sign-in with the address the browser was redirected to.
-   *
-   * That address points at `127.0.0.1` on the *server*, which the user's browser
-   * cannot reach — codeg can, so it performs the redirect on their behalf. Only
-   * the OAuth parameters are taken from the paste; the target itself comes from
-   * the link codeg issued.
+   * Finish that sign-in with the authorization code (or the full address the
+   * browser landed on). The backend writes it to the `agy acp --login` child's
+   * stdin and waits for the CLI to exchange it and store the credential.
    */
   async function acpAntigravityLoginFinish(
     handle: string,
     redirect: string
   ): Promise<AntigravityLoginOutcome> {
-    // 20s to deliver the redirect plus 180s for the agent's token exchange and
-    // onboarding round-trips. Timing out under that would be the worst case
-    // available: the attempt is already spent, so the sign-in cannot be retried,
-    // and its result would be lost with it.
+    // Up to 180s for the CLI's token exchange. Timing out under that would be the
+    // worst case available: the attempt is already spent, so the sign-in cannot
+    // be retried, and its result would be lost with it.
     return transport.call(
       "acp_antigravity_login_finish",
       { handle, redirect },
@@ -2088,24 +2062,14 @@ export function createBackendApi(binding: BackendApiBinding) {
   }
 
   /**
-   * Clear the credential Antigravity is holding, so the next sign-in can reach a
-   * different Google account.
-   *
-   * Without it a signed-in Antigravity cannot switch accounts at all: the agent
-   * refreshes its cached token silently, so `acpAntigravityLoginStart` answers
-   * `alreadySignedIn` and never produces a consent link.
-   *
-   * Returns the settings.json sync report rather than a success flag. Signing out
-   * removes `auth.type` from that file, so the backend writes the saved method
-   * straight back — and a `skipped` report is the warning that it could not, and
-   * that every later session will fail with "Authentication required" until the
-   * user edits the file themselves.
+   * Clear the credential Antigravity is holding (through the CLI's ACP
+   * `logout`), so the next sign-in can reach a different Google account.
+   * Running Antigravity sessions end first, since they would write it back.
    */
-  async function acpAntigravitySignOut(): Promise<AntigravitySyncReport> {
-    // The backend spawns the agent and puts two requests to it: up to 60s for
-    // `initialize` (CPython inside a PAR, unpacked on first run) plus 60s for the
-    // sign-out itself. The transport defaults — 60s on web, 30s through the
-    // remote-desktop proxy — would abort while that child is still starting.
+  async function acpAntigravitySignOut(): Promise<void> {
+    // The backend spawns `agy acp` and puts two requests to it, 30s each, after
+    // ending any sign-in still exchanging a code. The transport defaults — 60s
+    // on web, 30s through the remote-desktop proxy — could abort mid-way.
     return transport.call(
       "acp_antigravity_sign_out",
       {},
@@ -4720,18 +4684,22 @@ export function createBackendApi(binding: BackendApiBinding) {
   /**
    * canceled → todo (back onto the board; started again explicitly). `note`
    * (optional) reaches the next run's prompt — a cancel usually had a reason.
+   * `continueSession` makes that run resume the canceled session instead of
+   * starting over in a new one.
    */
   async function workTaskRequeue(
     id: number,
     note?: string | null,
     blocks?: PromptInputBlock[] | null,
-    allowDuplicateSource?: boolean
+    allowDuplicateSource?: boolean,
+    continueSession?: boolean
   ): Promise<void> {
     return transport.call("work_task_requeue", {
       id,
       note: note ?? null,
       blocks: stripUploadedTaskBlocks(blocks),
       allowDuplicateSource: allowDuplicateSource ?? false,
+      continueSession: continueSession ?? false,
     })
   }
 
@@ -4778,12 +4746,16 @@ export function createBackendApi(binding: BackendApiBinding) {
   async function workTaskCancel(
     id: number,
     reason?: string | null,
-    deleteWorktree = false
+    deleteWorktree = false,
+    /** The run the asking dialog showed: one run again since is left running.
+     *  Omitted: whatever runs now. */
+    expectRunSeq?: number
   ): Promise<void> {
     return transport.call("work_task_cancel", {
       id,
       reason: reason ?? null,
       deleteWorktree,
+      ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
     })
   }
 
@@ -4796,13 +4768,17 @@ export function createBackendApi(binding: BackendApiBinding) {
     id: number,
     message: string | null,
     deleteWorktree: boolean,
-    instructions: string | null = null
+    instructions: string | null = null,
+    /** The run the asking dialog showed: a task run again since is refused.
+     *  Omitted: the run in review now. */
+    expectRunSeq?: number
   ): Promise<boolean> {
     return transport.call("work_task_merge", {
       id,
       message,
       deleteWorktree,
       instructions,
+      ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
     })
   }
 
@@ -4834,8 +4810,13 @@ export function createBackendApi(binding: BackendApiBinding) {
      *  issues only, and only before its first delivery fixed the list. Omitted
      *  (`undefined`) for every other delivery. */
     closes?: number[],
-    /** Commit dirty changes before pushing; omitted, a dirty worktree is refused. */
-    commitMessage?: string
+    /** Commit what the worktree holds uncommitted, with this message, before
+     *  the push (see `workTaskUncommittedFiles`). Omitted, a dirty worktree is
+     *  refused. */
+    commitMessage?: string,
+    /** The run the asking dialog showed: a task run again since is refused.
+     *  Omitted: the run in review now. */
+    expectRunSeq?: number
   ): Promise<string> {
     return transport.call("work_task_deliver_pr", {
       id,
@@ -4845,6 +4826,7 @@ export function createBackendApi(binding: BackendApiBinding) {
       markDone,
       ...(closes === undefined ? {} : { closes }),
       ...(commitMessage === undefined ? {} : { commitMessage }),
+      ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
     })
   }
 
@@ -6140,38 +6122,30 @@ export function createBackendApi(binding: BackendApiBinding) {
     return transport.call("list_model_providers")
   }
 
-  async function createModelProvider(params: {
-    name: string
-    apiUrl: string
-    apiKey: string
-    agentType: string
-    model?: string | null
-  }): Promise<ModelProviderInfo> {
+  async function createModelProvider(
+    input: ModelProviderInput
+  ): Promise<ModelProviderInfo> {
     return transport.call("create_model_provider", {
-      name: params.name,
-      apiUrl: params.apiUrl,
-      apiKey: params.apiKey,
-      agentType: params.agentType,
-      model: params.model ?? null,
+      input: {
+        name: input.name,
+        apiKey: input.apiKey,
+        endpoints: input.endpoints,
+        models: input.models ?? [],
+        presetId: input.presetId ?? null,
+      },
     })
   }
 
-  async function updateModelProvider(params: {
+  /** An edit; an omitted field is left as it is. `presetId: ""` clears it. */
+  async function updateModelProvider(input: {
     id: number
-    name?: string | null
-    apiUrl?: string | null
-    apiKey?: string | null
-    agentType?: string | null
-    model?: string | null
+    name?: string
+    apiKey?: string
+    endpoints?: ProviderEndpoint[]
+    models?: ProviderModelEntry[]
+    presetId?: string
   }): Promise<UpdateModelProviderResult> {
-    return transport.call("update_model_provider", {
-      id: params.id,
-      name: params.name ?? null,
-      apiUrl: params.apiUrl ?? null,
-      apiKey: params.apiKey ?? null,
-      agentType: params.agentType ?? null,
-      model: params.model ?? null,
-    })
+    return transport.call("update_model_provider", { input })
   }
 
   async function deleteModelProvider(id: number): Promise<void> {
@@ -7094,6 +7068,79 @@ export function createBackendApi(binding: BackendApiBinding) {
     return transport.call("personal_agent_cancel", { botId: bot ?? null })
   }
 
+  /** [Retry] on a failed row of the activity: the work again, or — no
+   *  assistant handed it out — the board's failed task; as the row read it
+   *  (`expectUpdatedAt`), refused when it changed since. */
+  async function personalAgentWorkRetry(
+    bot: number | null,
+    target: { dispatchId: number } | { taskId: number },
+    expectUpdatedAt: string,
+    /** Work that is a board task's: the task's version as the row read it. */
+    expectTaskUpdatedAt?: string | null
+  ): Promise<{ dispatch_id?: number; task_id?: number; retry_of?: number }> {
+    return transport.call("personal_agent_work_retry", {
+      botId: bot ?? null,
+      dispatchId: "dispatchId" in target ? target.dispatchId : null,
+      taskId: "taskId" in target ? target.taskId : null,
+      expectUpdatedAt,
+      expectTaskUpdatedAt: expectTaskUpdatedAt ?? null,
+    })
+  }
+
+  /** [Hand to {name}] on a failed row: the work's assistant asked to look
+   *  into it, as the row read it. */
+  async function personalAgentDispatchHand(
+    bot: number | null,
+    dispatchId: number,
+    expectUpdatedAt: string
+  ): Promise<void> {
+    return transport.call("personal_agent_dispatch_hand", {
+      botId: bot ?? null,
+      dispatchId,
+      expectUpdatedAt,
+    })
+  }
+
+  /** [Merge PR] on the activity: the watched pull request merged at the head
+   *  the row read. */
+  async function personalAgentPrMerge(
+    bot: number | null,
+    watchId: number,
+    headSha: string
+  ): Promise<PrMergeOutcome> {
+    return transport.call("personal_agent_pr_merge", {
+      botId: bot ?? null,
+      watchId,
+      headSha,
+    })
+  }
+
+  /** [Ask again] on the activity: the message matter `itemId` waits on, its
+   *  receiver's turn over without an answer, asked again. Whether this press
+   *  asked (`false`: asked a moment ago). */
+  async function personalAgentMessageNudge(
+    bot: number | null,
+    itemId: number
+  ): Promise<boolean> {
+    return transport.call("personal_agent_message_nudge", {
+      botId: bot ?? null,
+      itemId,
+    })
+  }
+
+  /** Stop the assistant's turn of batch `batchId` only — the one a row of the
+   *  activity read: one over already, or another begun since, is left.
+   *  Whether it was stopped. */
+  async function personalAgentCancelTurn(
+    bot: number | null,
+    batchId: number
+  ): Promise<boolean> {
+    return transport.call("personal_agent_cancel_turn", {
+      botId: bot ?? null,
+      batchId,
+    })
+  }
+
   /** "Stop everything": all the assistant has going — its turn, the work it
    *  dispatched, the messages nobody started on. */
   async function personalAgentStopAll(bot?: number | null): Promise<void> {
@@ -7256,6 +7303,34 @@ export function createBackendApi(binding: BackendApiBinding) {
     bot?: number | null
   ): Promise<PersonalAgentActivity> {
     return transport.call("personal_agent_activity", { botId: bot ?? null })
+  }
+
+  /** [Ignore] on a row waiting on the owner: `mark` (`ActivityRow.dismiss`),
+   *  the row as it stood, out of every list until it moves on. */
+  async function personalAgentActivityDismiss(mark: string): Promise<void> {
+    return transport.call("personal_agent_activity_dismiss", { mark })
+  }
+
+  /** [Ignore] on a card waiting on the owner — in the conversation, or its
+   *  activity row: the card as it stands waits on nobody until it moves on
+   *  (out of the face, the roster and the activity), still answerable. */
+  async function personalAgentNoticeIgnore(
+    noticeId: number,
+    /** What it answers to, as the owner saw it — refused when the card has
+     *  moved on since, so what it is now is never hidden by mistake: where it
+     *  stood (`phase`), its notice as the row read it (`updatedAt`); and the
+     *  row's own mark kept with the card's in one write (`rowMark`), for a
+     *  row that waits on more than the card. */
+    expect: {
+      phase?: string | null
+      updatedAt?: string | null
+      rowMark?: string | null
+    }
+  ): Promise<void> {
+    return transport.call("personal_agent_notice_ignore", {
+      noticeId,
+      expect,
+    })
   }
 
   /** An assistant's routines, with their latest runs (6.9). */
@@ -7886,6 +7961,11 @@ export function createBackendApi(binding: BackendApiBinding) {
     personalAgentSend,
     personalAgentCardAct,
     personalAgentCancel,
+    personalAgentWorkRetry,
+    personalAgentDispatchHand,
+    personalAgentPrMerge,
+    personalAgentMessageNudge,
+    personalAgentCancelTurn,
     personalAgentStopAll,
     personalAgentSettingsPatch,
     personalAgentBots,
@@ -7900,6 +7980,8 @@ export function createBackendApi(binding: BackendApiBinding) {
     personalAgentAvatarPng,
     personalAgentToday,
     personalAgentActivity,
+    personalAgentActivityDismiss,
+    personalAgentNoticeIgnore,
     personalAgentRoutines,
     personalAgentRoutineRuns,
     personalAgentRoutineSave,
@@ -7989,8 +8071,6 @@ export function createBackendApi(binding: BackendApiBinding) {
     acpGetAgentStatus,
     acpEnvDiagnostics,
     acpClearBinaryCache,
-    acpScanLeakedTemp,
-    acpReclaimLeakedTemp,
     acpDownloadAgentBinary,
     acpInstallUvTool,
     acpDetectAgentLocalVersion,
@@ -8011,7 +8091,6 @@ export function createBackendApi(binding: BackendApiBinding) {
     loadDeepSeekModelCatalog,
     updateDeepSeekModelCatalog,
     acpValidatePiCommand,
-    acpSyncAntigravitySettings,
     acpAntigravityLoginStart,
     acpAntigravityLoginFinish,
     acpAntigravityLoginCancel,
@@ -8552,11 +8631,6 @@ export const acpEnvDiagnostics: BackendApi["acpEnvDiagnostics"] = (...args) =>
 export const acpClearBinaryCache: BackendApi["acpClearBinaryCache"] = (
   ...args
 ) => getDefaultBackendApi().acpClearBinaryCache(...args)
-export const acpScanLeakedTemp: BackendApi["acpScanLeakedTemp"] = (...args) =>
-  getDefaultBackendApi().acpScanLeakedTemp(...args)
-export const acpReclaimLeakedTemp: BackendApi["acpReclaimLeakedTemp"] = (
-  ...args
-) => getDefaultBackendApi().acpReclaimLeakedTemp(...args)
 export const acpDownloadAgentBinary: BackendApi["acpDownloadAgentBinary"] = (
   ...args
 ) => getDefaultBackendApi().acpDownloadAgentBinary(...args)
@@ -8605,8 +8679,6 @@ export const updateDeepSeekModelCatalog: BackendApi["updateDeepSeekModelCatalog"
 export const acpValidatePiCommand: BackendApi["acpValidatePiCommand"] = (
   ...args
 ) => getDefaultBackendApi().acpValidatePiCommand(...args)
-export const acpSyncAntigravitySettings: BackendApi["acpSyncAntigravitySettings"] =
-  (...args) => getDefaultBackendApi().acpSyncAntigravitySettings(...args)
 export const acpAntigravityLoginStart: BackendApi["acpAntigravityLoginStart"] =
   (...args) => getDefaultBackendApi().acpAntigravityLoginStart(...args)
 export const acpAntigravityLoginFinish: BackendApi["acpAntigravityLoginFinish"] =
@@ -9602,6 +9674,19 @@ export const personalAgentCardAct: BackendApi["personalAgentCardAct"] = (
 export const personalAgentCancel: BackendApi["personalAgentCancel"] = (
   ...args
 ) => getDefaultBackendApi().personalAgentCancel(...args)
+export const personalAgentWorkRetry: BackendApi["personalAgentWorkRetry"] = (
+  ...args
+) => getDefaultBackendApi().personalAgentWorkRetry(...args)
+export const personalAgentDispatchHand: BackendApi["personalAgentDispatchHand"] =
+  (...args) => getDefaultBackendApi().personalAgentDispatchHand(...args)
+export const personalAgentPrMerge: BackendApi["personalAgentPrMerge"] = (
+  ...args
+) => getDefaultBackendApi().personalAgentPrMerge(...args)
+export const personalAgentMessageNudge: BackendApi["personalAgentMessageNudge"] =
+  (...args) => getDefaultBackendApi().personalAgentMessageNudge(...args)
+export const personalAgentCancelTurn: BackendApi["personalAgentCancelTurn"] = (
+  ...args
+) => getDefaultBackendApi().personalAgentCancelTurn(...args)
 export const personalAgentStopAll: BackendApi["personalAgentStopAll"] = (
   ...args
 ) => getDefaultBackendApi().personalAgentStopAll(...args)
@@ -9641,6 +9726,10 @@ export const personalAgentToday: BackendApi["personalAgentToday"] = (...args) =>
 export const personalAgentActivity: BackendApi["personalAgentActivity"] = (
   ...args
 ) => getDefaultBackendApi().personalAgentActivity(...args)
+export const personalAgentActivityDismiss: BackendApi["personalAgentActivityDismiss"] =
+  (...args) => getDefaultBackendApi().personalAgentActivityDismiss(...args)
+export const personalAgentNoticeIgnore: BackendApi["personalAgentNoticeIgnore"] =
+  (...args) => getDefaultBackendApi().personalAgentNoticeIgnore(...args)
 export const personalAgentRoutines: BackendApi["personalAgentRoutines"] = (
   ...args
 ) => getDefaultBackendApi().personalAgentRoutines(...args)

@@ -1,8 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { BackendClientProvider } from "@/contexts/backend-client-context"
 import enMessages from "@/i18n/messages/en.json"
+import type { BackendClient } from "@/lib/backend/types"
 import { MarkdownDocumentPreview } from "./markdown-document-preview"
 
 const mocks = vi.hoisted(() => ({
@@ -447,5 +449,84 @@ describe("MarkdownDocumentPreview local images", () => {
 
     fireEvent.click(container.querySelector("a")!)
     expect(openFilePreview).toHaveBeenCalledWith("/repo/docs/guide.md")
+  })
+})
+
+describe("MarkdownDocumentPreview image preview", () => {
+  it("clears old image bytes when the same document path changes backend", async () => {
+    let finish: (data: string) => void = () => {}
+    const firstRead = vi.fn(async () => "QUFB")
+    const secondRead = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve
+        })
+    )
+    const preview = (client: BackendClient) => (
+      <BackendClientProvider client={client}>
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <MarkdownDocumentPreview
+            content="![shot](img/a.png)"
+            fileDir="/repo/docs"
+            previewRoot="/repo"
+            openFilePreview={() => {}}
+          />
+        </NextIntlClientProvider>
+      </BackendClientProvider>
+    )
+    const host = (
+      key: BackendClient["key"],
+      readFileBase64: BackendClient["api"]["readFileBase64"]
+    ) => ({ key, api: { readFileBase64 } }) as BackendClient
+    const first = host("remote:1", firstRead)
+    const second = host("remote:2", secondRead)
+    const { rerender } = render(preview(first))
+    await waitFor(() =>
+      expect(screen.getByAltText("shot")).toHaveAttribute(
+        "src",
+        "data:image/png;base64,QUFB"
+      )
+    )
+    fireEvent.click(screen.getByRole("button", { name: "shot" }))
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+
+    rerender(preview(second))
+    expect(screen.getByAltText("shot")).not.toHaveAttribute("src")
+    expect(screen.queryByRole("dialog")).toBeNull()
+    await act(async () => finish("QkJC"))
+    expect(screen.getByAltText("shot")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,QkJC"
+    )
+    expect(firstRead).toHaveBeenCalledWith("/repo/docs/img/a.png")
+    expect(secondRead).toHaveBeenCalledWith("/repo/docs/img/a.png")
+    expect(mocks.readFileBase64).not.toHaveBeenCalled()
+  })
+
+  it("opens a local image at full size on click", async () => {
+    renderDocument("![diagram](./img/a.png)")
+    const button = await screen.findByRole("button", { name: "diagram" })
+    await waitFor(() =>
+      expect(button.querySelector("img")).toHaveAttribute(
+        "src",
+        "data:image/png;base64,QUFB"
+      )
+    )
+    fireEvent.click(button)
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog.querySelector("img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,QUFB"
+    )
+  })
+
+  it("leaves a linked badge's click to its link", async () => {
+    const { container } = renderDocument(
+      "[![build](https://example.com/badge.svg)](https://example.com/ci)"
+    )
+    await waitFor(() => expect(container.querySelector("img")).not.toBeNull())
+    expect(screen.queryByRole("button", { name: "build" })).toBeNull()
+    fireEvent.click(container.querySelector("img")!)
+    expect(screen.queryByRole("dialog")).toBeNull()
   })
 })

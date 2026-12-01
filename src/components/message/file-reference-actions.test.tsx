@@ -2,12 +2,15 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { BackendClientProvider } from "@/contexts/backend-client-context"
 import enMessages from "@/i18n/messages/en.json"
 import { WORKSPACE_DOWNLOAD_CANCELLED } from "@/lib/api"
+import type { BackendClient } from "@/lib/backend/types"
 import { resetHomeDirCacheForTests } from "@/lib/file-open-target"
 
 const mocks = vi.hoisted(() => ({
   isLocalDesktop: vi.fn(() => true),
+  openLocalFile: vi.fn(async () => {}),
   revealItemInDir: vi.fn(async () => {}),
   copyTextFromMenu: vi.fn(async () => true),
   toastSuccess: vi.fn(),
@@ -29,6 +32,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/platform", () => ({
   isLocalDesktop: mocks.isLocalDesktop,
+  openLocalFile: mocks.openLocalFile,
   revealItemInDir: mocks.revealItemInDir,
 }))
 
@@ -63,9 +67,8 @@ import {
   resolveFileReferenceTarget,
   systemFileManagerLabelKey,
 } from "./file-reference-actions"
-
-function renderActions(target: string) {
-  return render(
+function renderActions(target: string, client?: BackendClient) {
+  const badge = (
     // The outer handler stands in for the conversation panel's own context menu
     // (copy text / export / …), which wraps the whole transcript.
     <NextIntlClientProvider locale="en" messages={enMessages}>
@@ -80,6 +83,13 @@ function renderActions(target: string) {
         </FileReferenceActions>
       </div>
     </NextIntlClientProvider>
+  )
+  return render(
+    client ? (
+      <BackendClientProvider client={client}>{badge}</BackendClientProvider>
+    ) : (
+      badge
+    )
   )
 }
 
@@ -179,6 +189,8 @@ describe("systemFileManagerLabelKey", () => {
 describe("FileReferenceActions", () => {
   beforeEach(() => {
     mocks.isLocalDesktop.mockReturnValue(true)
+    mocks.openLocalFile.mockReset()
+    mocks.openLocalFile.mockResolvedValue(undefined)
     mocks.revealItemInDir.mockResolvedValue(undefined)
     mocks.copyTextFromMenu.mockResolvedValue(true)
     mocks.copyTextFromMenu.mockClear()
@@ -240,6 +252,61 @@ describe("FileReferenceActions", () => {
     expect(mocks.ancestorContextMenu).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ["file:///repo/src/app.ts#L10-25", "/repo/src/app.ts"],
+    ["./src/../notes/方案.md:12", "/repo/notes/方案.md"],
+    ["/F:/github/codeg/docs/方案.md#L10", "F:/github/codeg/docs/方案.md"],
+    ["file:///elsewhere/a.pdf", "/elsewhere/a.pdf"],
+  ])("opens %s with the default application", async (target, absolute) => {
+    renderActions(target)
+    openMenu()
+
+    fireEvent.click(item("Open with default app"))
+    await waitFor(() => {
+      expect(mocks.openLocalFile).toHaveBeenCalledWith(absolute)
+    })
+    expect(mocks.revealItemInDir).not.toHaveBeenCalled()
+  })
+
+  it("expands the home directory before opening with the default app", async () => {
+    renderActions("~/notes/方案.md:12")
+    openMenu()
+
+    fireEvent.click(item("Open with default app"))
+    await waitFor(() => {
+      expect(mocks.openLocalFile).toHaveBeenCalledWith(
+        "/Users/me/notes/方案.md"
+      )
+    })
+  })
+
+  it("reports a default-application failure", async () => {
+    mocks.openLocalFile.mockRejectedValue(
+      new Error("No associated application")
+    )
+    renderActions("file:///repo/src/app.ts")
+    openMenu()
+
+    fireEvent.click(item("Open with default app"))
+    await waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "Failed to open local file",
+        { description: "No associated application" }
+      )
+    })
+  })
+
+  it("disables system opening when a relative path cannot be resolved", () => {
+    mocks.folderPath = undefined
+    renderActions("./src/app.ts")
+    openMenu()
+
+    expect(item("Open with default app")).toHaveAttribute("data-disabled")
+    expect(screen.getByRole("menuitem", { name: /^Open in/ })).toHaveAttribute(
+      "data-disabled"
+    )
+  })
+
   it("reveals the absolute path in the file manager", async () => {
     renderActions("file:///repo/src/app.ts#L10-25")
     openMenu()
@@ -248,6 +315,7 @@ describe("FileReferenceActions", () => {
     await waitFor(() => {
       expect(mocks.revealItemInDir).toHaveBeenCalledWith("/repo/src/app.ts")
     })
+    expect(mocks.openLocalFile).not.toHaveBeenCalled()
   })
 
   it("copies the relative and the absolute path", async () => {
@@ -287,13 +355,48 @@ describe("FileReferenceActions", () => {
     expect(item("Copy absolute path")).not.toHaveAttribute("data-disabled")
   })
 
-  it("hides the reveal row when the file manager is unreachable (web / remote)", () => {
+  /** In web / remote-desktop mode both system rows would be dead: the file is
+   * on a host this window cannot reach. */
+  it("hides the system rows when the file is on another host (web / remote)", () => {
     mocks.isLocalDesktop.mockReturnValue(false)
     renderActions("file:///repo/src/app.ts")
     openMenu()
 
     expect(screen.queryByRole("menuitem", { name: /^Open in/ })).toBeNull()
+    expect(
+      screen.queryByRole("menuitem", { name: "Open with default app" })
+    ).toBeNull()
     expect(item("Copy absolute path")).toBeInTheDocument()
+  })
+
+  it("downloads through the retained remote pane even when the default platform is local", async () => {
+    const downloadWorkspaceFile = vi.fn(async () => ({ status: "started" }))
+    const client = {
+      key: "remote:7",
+      api: {
+        getHomeDirectory: async () => "/srv/remote",
+        isWorkspaceFileApiAvailable: () => true,
+        downloadWorkspaceFile,
+      },
+      platform: { isLocalDesktop: () => false },
+    } as unknown as BackendClient
+    renderActions("~/notes/todo.md", client)
+    openMenu()
+
+    expect(
+      screen.queryByRole("menuitem", { name: "Open with default app" })
+    ).toBeNull()
+    expect(screen.queryByRole("menuitem", { name: /^Open in/ })).toBeNull()
+    fireEvent.click(item("Download file"))
+    await waitFor(() => {
+      expect(downloadWorkspaceFile).toHaveBeenCalledWith(
+        "/srv/remote/notes",
+        "todo.md",
+        "todo.md"
+      )
+    })
+    expect(mocks.downloadWorkspaceFile).not.toHaveBeenCalled()
+    expect(mocks.getHomeDirectory).not.toHaveBeenCalled()
   })
 
   /** In web / remote-desktop mode the file sits on a host the browser can't

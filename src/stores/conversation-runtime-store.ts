@@ -5482,6 +5482,9 @@ export function createConversationRuntimeStore(
                 // reports usage at all (Cursor) from polling out the full schedule
                 // on every single turn.
                 //
+                // Tokens can land before the end marker, so a missing completion
+                // time still needs polling when usage is already present.
+                //
                 // A SURPLUS — the parser split the reply, or an out-of-turn record
                 // landed — is deliberately not a retry signal: it leaves turns
                 // unnamed for the rest of the session however long we poll, and it
@@ -5493,10 +5496,10 @@ export function createConversationRuntimeStore(
                   lastLocalAssistantIndex === undefined
                     ? undefined
                     : after?.localTurns[lastLocalAssistantIndex]
-                if (newest != null && newest.usage == null) {
+                if (newest != null) {
                   if (newest.completed_at == null) {
                     if (!windowUnverifiableForGood) scheduleNext(attempt)
-                  } else if (usageOnlyRounds < 1) {
+                  } else if (newest.usage == null && usageOnlyRounds < 1) {
                     usageOnlyRounds += 1
                     scheduleNext(attempt)
                   }

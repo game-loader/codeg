@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { listProviderModels } from "@/lib/api"
+import { useBackendApi } from "@/contexts/backend-client-context"
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import type {
   ListedProviderModel,
@@ -82,6 +82,7 @@ export function providerModelsRequest(input: ProviderModelsInput | null): {
  *  an answer to an older request (or one arriving after the form went away)
  *  is ignored. */
 export function useProviderModels(input: ProviderModelsInput | null) {
+  const backendApi = useBackendApi()
   // The fields, not the object's identity, decide the request.
   const asked = input != null
   const protocol = input?.protocol
@@ -112,10 +113,12 @@ export function useProviderModels(input: ProviderModelsInput | null) {
   const key = request ? JSON.stringify(request) : ""
 
   const [result, setResult] = useState<{
+    backend: typeof backendApi
     key: string
     list: ProviderModelList
   } | null>(null)
   const [failure, setFailure] = useState<{
+    backend: typeof backendApi
     key: string
     error: ProviderModelsError
   } | null>(null)
@@ -126,7 +129,7 @@ export function useProviderModels(input: ProviderModelsInput | null) {
     seq.current += 1
     // eslint-disable-next-line react-hooks/set-state-in-effect -- pairs with abandoning the in-flight request (seq ref) on a new key
     setFetching(false)
-  }, [key])
+  }, [backendApi, key])
   useEffect(
     () => () => {
       seq.current += 1
@@ -140,27 +143,37 @@ export function useProviderModels(input: ProviderModelsInput | null) {
     setFetching(true)
     setFailure(null)
     try {
-      const list = await listProviderModels(request)
+      const list = await backendApi.listProviderModels(request)
       if (mine !== seq.current) return null
-      setResult({ key, list })
+      setResult({ backend: backendApi, key, list })
       return list
     } catch (e) {
       if (mine !== seq.current) return null
-      setFailure({ key, error: parseProviderModelsError(e) })
+      setFailure({
+        backend: backendApi,
+        key,
+        error: parseProviderModelsError(e),
+      })
       return null
     } finally {
       if (mine === seq.current) setFetching(false)
     }
-  }, [request, key])
+  }, [backendApi, request, key])
 
-  const list = result && key && result.key === key ? result.list : null
+  const list =
+    key && result?.backend === backendApi && result.key === key
+      ? result.list
+      : null
   return {
     request,
     missing,
     list,
     models: list?.models ?? EMPTY,
     fetching,
-    error: failure && key && failure.key === key ? failure.error : null,
+    error:
+      key && failure?.backend === backendApi && failure.key === key
+        ? failure.error
+        : null,
     fetchNow,
   }
 }

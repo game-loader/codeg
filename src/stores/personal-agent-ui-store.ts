@@ -7,6 +7,8 @@ import { getActiveRemoteConnectionId } from "@/lib/transport"
 
 import { stamp } from "@/lib/stamp"
 
+import { activityReturnFor } from "./personal-agent-return-store"
+
 import type {
   AgentType,
   DispatchMode,
@@ -14,13 +16,23 @@ import type {
   RoutineDraft,
 } from "@/lib/types"
 
-/** The activity's groups (C1), in order: what waits on the owner, what is
- *  under way, what comes next, what was done today. */
-export type ActivityGroup = "needs" | "watching" | "next" | "done"
+/** The activity's groups (5.1), by whose turn it is: what waits on the
+ *  owner, what an agent is at now, what codeg watches go on outside, what
+ *  comes next, what was done today — and, from an older codeg, its one
+ *  group of what is under way and watched (`watching`, 11). */
+export type ActivityGroup =
+  | "needs"
+  | "running"
+  | "watch"
+  | "watching"
+  | "next"
+  | "done"
 
 /** Where each of the activity's groups keeps whether it is folded. */
 export const ACTIVITY_FOLD: Record<ActivityGroup, string> = {
   needs: "activity.needs",
+  running: "activity.running",
+  watch: "activity.watch",
   watching: "activity.watching",
   next: "activity.next",
   done: "activity.done",
@@ -278,7 +290,10 @@ function ask(
   }
 }
 
-const initialUi: StateCreator<PersonalAgentUiState> = (set) => ({
+const initialUi = (
+  set: Parameters<StateCreator<PersonalAgentUiState>>[0],
+  clearReturn: () => void
+): PersonalAgentUiState => ({
   auxOpen: true,
   auxTab: "activity",
   setAuxOpen: (auxOpen) => set({ auxOpen }),
@@ -300,10 +315,14 @@ const initialUi: StateCreator<PersonalAgentUiState> = (set) => ({
   openWork: (work) => set({ work, workOpen: true }),
   setWorkOpen: (workOpen) => set({ workOpen }),
   settings: null,
-  openSettings: (page = "communication") =>
-    set({ settings: { page }, botPage: null }),
+  // Gone somewhere else: no way back to the activity to offer (7.6).
+  openSettings: (page = "communication") => {
+    clearReturn()
+    set({ settings: { page }, botPage: null })
+  },
   botPage: null,
-  openBotPage: (tab = "identity", opts = {}) =>
+  openBotPage: (tab = "identity", opts = {}) => {
+    clearReturn()
     set((s) => {
       const botPage: BotPageOpen = opts.entry
         ? { tab, entry: opts.entry }
@@ -317,7 +336,8 @@ const initialUi: StateCreator<PersonalAgentUiState> = (set) => ({
             workOpen: false,
             watching: false,
           }
-    }),
+    })
+  },
   showConversation: () => set({ settings: null, botPage: null }),
   routineEditor: null,
   openRoutineEditor: (req) =>
@@ -395,7 +415,12 @@ const initialUi: StateCreator<PersonalAgentUiState> = (set) => ({
   setSearchOpen: (searchOpen) => set({ searchOpen }),
 })
 
-const standalone = create(initialUi)
+const createPersonalAgentUi = (client: BackendClient | null) =>
+  create<PersonalAgentUiState>((set) =>
+    initialUi(set, activityReturnFor(client).clearReturn)
+  )
+
+const standalone = createPersonalAgentUi(null)
 const byClient = new WeakMap<BackendClient, typeof standalone>()
 
 export function usePersonalAgentUiStore() {
@@ -403,7 +428,7 @@ export function usePersonalAgentUiStore() {
   if (!client) return standalone
   let store = byClient.get(client)
   if (!store) {
-    store = create(initialUi)
+    store = createPersonalAgentUi(client)
     byClient.set(client, store)
   }
   return store

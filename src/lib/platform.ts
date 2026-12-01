@@ -124,6 +124,11 @@ export function createBackendPlatform(binding: BackendApiBinding) {
     return factory.call(transport)
   }
 
+  /** Use the local backend's path checks before handing a file to its default app. */
+  async function openLocalFile(path: string): Promise<void> {
+    if (isLocalDesktop()) await transport.call("open_local_file", { path })
+  }
+
   /**
    * Open a path in the system file manager (desktop only).
    * No-op in web mode.
@@ -208,6 +213,7 @@ export function createBackendPlatform(binding: BackendApiBinding) {
     onTransportReady,
     getEventStream,
     openUrl,
+    openLocalFile,
     openPath,
     revealItemInDir,
     openFileDialog,
@@ -249,6 +255,8 @@ export const getEventStream: BackendPlatform["getEventStream"] = (...args) =>
   getDefaultBackendPlatform().getEventStream(...args)
 export const openPath: BackendPlatform["openPath"] = (...args) =>
   getDefaultBackendPlatform().openPath(...args)
+export const openLocalFile: BackendPlatform["openLocalFile"] = (...args) =>
+  getDefaultBackendPlatform().openLocalFile(...args)
 export const revealItemInDir: BackendPlatform["revealItemInDir"] = (...args) =>
   getDefaultBackendPlatform().revealItemInDir(...args)
 export const openFileDialog: BackendPlatform["openFileDialog"] = (...args) =>

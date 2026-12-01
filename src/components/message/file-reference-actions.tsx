@@ -29,7 +29,6 @@ import {
   toAbsoluteFilePath,
   toFolderRelativePath,
 } from "@/lib/file-path-display"
-
 import { copyTextFromMenu } from "@/lib/utils"
 
 /** The two path forms offered by the badge's action menu. */
@@ -37,7 +36,7 @@ export interface FileReferencePaths {
   /**
    * Absolute filesystem path (slash-normalized), or a `~/`-rooted path — the
    * home directory only resolves through the backend, so the tilde form is
-   * kept here and expanded when revealing or downloading.
+   * kept here and expanded when opening, revealing, or downloading.
    */
   absolute: string
   /** Path relative to the active folder; null when the file lives outside it. */
@@ -53,7 +52,7 @@ export interface FileReferencePaths {
  * Returns null when the target isn't a local file at all (a web link, an
  * embedded `codeg://` attachment badge) or when a relative target can't be made
  * absolute for lack of an active folder — in those cases the badge shows no
- * action button, since none of the three actions could do anything.
+ * action button, since none of its path actions could do anything.
  *
  * Parsing goes through link-safety's {@link parseLocalFileTarget} so the menu
  * resolves the same path a click on the badge would open (line suffixes like
@@ -122,14 +121,16 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
     [target, folderPath]
   )
 
-  const handleReveal = () => {
-    if (!paths) return
+  // Both system rows share this resolution, so the default app and the file
+  // manager cannot end up pointing at different files (line suffixes, `~`).
+  const handleOpen = (openTarget: (path: string) => Promise<void>) => {
+    if (!paths || !backendPlatform.isLocalDesktop()) return
     void (async () => {
       try {
         const absolute = isHomeRelativePath(paths.absolute)
           ? await expandHomePath(paths.absolute, backendApi)
           : paths.absolute
-        await backendPlatform.revealItemInDir(absolute)
+        await openTarget(absolute)
       } catch (error) {
         toast.error(t("openFailed"), { description: toErrorMessage(error) })
       }
@@ -195,12 +196,23 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
 
   return (
     <>
-      {/* `revealItemInDir` is a no-op in web mode and for a desktop window
-          bound to a remote workspace, so the row is hidden rather than dead. */}
+      {/* The file sits on another machine in a web or remote window, where
+          neither system row could do anything — hidden rather than dead. */}
       {backendPlatform.isLocalDesktop() && (
-        <ContextMenuItem disabled={!paths} onSelect={handleReveal}>
-          {t(systemFileManagerLabelKey())}
-        </ContextMenuItem>
+        <>
+          <ContextMenuItem
+            disabled={!paths}
+            onSelect={() => handleOpen(backendPlatform.openLocalFile)}
+          >
+            {t("openWithDefaultApp")}
+          </ContextMenuItem>
+          <ContextMenuItem
+            disabled={!paths}
+            onSelect={() => handleOpen(backendPlatform.revealItemInDir)}
+          >
+            {t(systemFileManagerLabelKey())}
+          </ContextMenuItem>
+        </>
       )}
       <ContextMenuItem
         disabled={!paths?.relative}
@@ -230,7 +242,8 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
 /**
  * Wraps an inline file badge in the transcript (user messages via
  * PlainTextWithBadges, assistant markdown via MarkdownLink) so that right-
- * clicking the file name opens its actions: reveal in the OS file manager, copy
+ * clicking the file name opens its actions: open with the default application,
+ * reveal in the OS file manager (both only in a local desktop window), copy
  * relative path, copy absolute path, and — where the file lives on another host
  * — download it. A non-file target renders its children untouched, with no menu
  * attached.

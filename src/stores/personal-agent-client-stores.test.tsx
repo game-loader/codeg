@@ -148,6 +148,11 @@ describe("assistant stores by backend client", () => {
     expect(a.activity).toHaveBeenCalledTimes(2)
     expect(b.activity).toHaveBeenCalledTimes(1)
 
+    act(() => b.emit("activity://asks", {}))
+    await settle(500)
+    expect(a.activity).toHaveBeenCalledTimes(2)
+    expect(b.activity).toHaveBeenCalledTimes(2)
+
     await act(two.result.current.readRoster)
     act(two.result.current.refresh)
     await settle(500)
@@ -163,7 +168,7 @@ describe("assistant stores by backend client", () => {
     })
     await settle(500)
     expect(a.activity).toHaveBeenCalledTimes(2)
-    expect(b.activity).toHaveBeenCalledTimes(3)
+    expect(b.activity).toHaveBeenCalledTimes(4)
     expect(b.bots).toHaveBeenCalledTimes(3)
   })
 

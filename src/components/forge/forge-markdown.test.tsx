@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { BackendClientProvider } from "@/contexts/backend-client-context"
+import type { BackendClient } from "@/lib/backend/types"
 import type { ForgeImage, ForgeRemote } from "@/lib/types"
 
 const mocks = vi.hoisted(() => ({
@@ -200,6 +202,47 @@ describe("GitLab repository Markdown", () => {
     await act(async () => finish({ mime_type: "image/png", url: "OLD" }))
     expect(container.querySelector("img")).toHaveAttribute("src", IMAGE.url)
     expect(mocks.read).toHaveBeenCalledWith(8, UPLOAD)
+  })
+})
+
+describe("repository images open at full size", () => {
+  it("zooms the upload materialized by the repository's backend", async () => {
+    const image = { ...IMAGE, url: `${IMAGE.url}&remote=7` }
+    const forgeReadImage = vi.fn(async () => image)
+    const client: Pick<BackendClient, "key"> & {
+      api: Partial<BackendClient["api"]>
+    } = { key: "remote:7", api: { forgeReadImage } }
+    render(
+      <BackendClientProvider client={client as BackendClient}>
+        {preview(`![shot](${UPLOAD})`)}
+      </BackendClientProvider>
+    )
+    await screen.findByRole("img", { name: "shot" })
+    fireEvent.click(screen.getByRole("button", { name: "shot" }))
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog.querySelector("img")).toHaveAttribute("src", image.url)
+    expect(forgeReadImage).toHaveBeenCalledWith(7, UPLOAD)
+    expect(mocks.read).not.toHaveBeenCalled()
+  })
+
+  it("leaves a linked upload's click to its link", async () => {
+    const { container } = render(
+      preview(`[![shot](${UPLOAD})](https://example.com/gallery)`)
+    )
+    const image = await screen.findByRole("img", { name: "shot" })
+    // Its only button is the link's own.
+    expect(image.closest("button")).toHaveAttribute("data-streamdown", "link")
+    expect(container.querySelector("button button")).toBeNull()
+  })
+
+  it("opens a remote image in an issue's text the same way", async () => {
+    const url = "https://example.com/screenshot.png"
+    const { container } = render(preview(`![remote](${url})`))
+    await waitFor(() =>
+      expect(container.querySelector(`img[src="${url}"]`)).not.toBeNull()
+    )
+    fireEvent.click(container.querySelector(`img[src="${url}"]`)!)
+    expect(await screen.findByRole("dialog")).toBeVisible()
   })
 })
 

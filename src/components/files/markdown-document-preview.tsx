@@ -1,18 +1,22 @@
 "use client"
 
-import { useBackendApi } from "@/contexts/backend-client-context"
 import { useEffect, useMemo, useState } from "react"
 import type { Nodes } from "mdast"
 import remarkGfm from "remark-gfm"
 import remarkParse from "remark-parse"
 import { unified } from "unified"
-import { Streamdown } from "streamdown"
-
+import { Streamdown, defaultRehypePlugins } from "streamdown"
 import { normalizeMathDelimiters } from "@/components/ai-elements/message"
 import { scrollportComponents } from "@/components/ai-elements/markdown-scrollport"
 import { mermaidComponents } from "@/components/ai-elements/mermaid-block"
+import {
+  useImageZoom,
+  ZoomButton,
+} from "@/components/ai-elements/markdown-image-zoom"
+import { rehypeLinkedImages } from "@/components/ai-elements/rehype-linked-images"
 import { useStreamdownPlugins } from "@/components/ai-elements/streamdown-plugins"
 import { BrowserLink } from "@/components/ui/browser-link"
+import { useBackendApi } from "@/contexts/backend-client-context"
 import {
   isPrimaryModifier,
   useOpenUrlTarget,
@@ -282,17 +286,14 @@ function useLocalImageSrc(
 ): string | undefined {
   const backendApi = useBackendApi()
 
-  const [dataUrl, setDataUrl] = useState<string | undefined>(undefined)
-
   // Protocol-relative "//host/…" srcs are REMOTE (the browser resolves them
   // against the page protocol) — never route them into local file IO, where
   // "//Users/…" would otherwise read an unintended local path.
   const isLocal =
     enabled && src && !/^https?:\/\/|^data:|^blob:|^\/\//.test(src)
 
-  useEffect(() => {
-    if (!isLocal || !src) return
-    let cancelled = false
+  const request = useMemo(() => {
+    if (!isLocal || !src) return null
     const cleaned = decodeLocalPath(src.replace(/[#?].*$/, ""))
 
     // preprocessMarkdownPaths resolves relative references against `baseDir`
@@ -320,6 +321,18 @@ function useLocalImageSrc(
 
     const ext = (candidates[0] ?? cleaned).split(".").pop()?.toLowerCase() ?? ""
     const mime = MIME_BY_EXT[ext] ?? "image/png"
+    return { backendApi, candidates, cleaned, mime }
+  }, [isLocal, src, baseDir, previewRoot, backendApi])
+
+  const [result, setResult] = useState<{
+    request: NonNullable<typeof request>
+    url: string
+  } | null>(null)
+
+  useEffect(() => {
+    if (!request) return
+    let cancelled = false
+    const { backendApi, candidates, cleaned, mime } = request
 
     void (async () => {
       let lastError: unknown = null
@@ -328,7 +341,9 @@ function useLocalImageSrc(
         if (cancelled) return
         try {
           const b64 = await backendApi.readFileBase64(candidate)
-          if (!cancelled) setDataUrl(`data:${mime};base64,${b64}`)
+          if (!cancelled) {
+            setResult({ request, url: `data:${mime};base64,${b64}` })
+          }
           return
         } catch (err) {
           // Try the next interpretation of this destination.
@@ -345,10 +360,10 @@ function useLocalImageSrc(
     return () => {
       cancelled = true
     }
-  }, [isLocal, src, baseDir, previewRoot, backendApi])
+  }, [request])
 
   if (!isLocal) return src
-  return dataUrl
+  return result?.request === request ? result.url : undefined
 }
 
 function PreviewImage({
@@ -360,13 +375,31 @@ function PreviewImage({
   baseDir: string | null
   previewRoot: string | null
   enabled: boolean
+  "data-codeg-image-linked"?: string
 }) {
   const src = typeof props.src === "string" ? props.src : undefined
   const resolvedSrc = useLocalImageSrc(src, baseDir, previewRoot, enabled)
+  // A click opens the picture at full size — unless it is a link's.
+  const zoom = useImageZoom({
+    src: resolvedSrc,
+    alt: props.alt ?? "",
+    linked: props["data-codeg-image-linked"] === "true",
+  })
 
-  // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text
-  return <img {...props} src={resolvedSrc} />
+  return (
+    <ZoomButton zoom={zoom} label={props.alt ?? ""}>
+      {/* eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text */}
+      <img {...props} src={resolvedSrc} />
+    </ZoomButton>
+  )
 }
+
+// Streamdown's own pipeline, then the mark that leaves a linked image's
+// click to its link.
+const previewRehypePlugins = [
+  ...Object.values(defaultRehypePlugins),
+  rehypeLinkedImages,
+]
 
 /**
  * Markdown document preview — the rendered view of a `.md` file on disk.
@@ -450,6 +483,7 @@ export function MarkdownDocumentPreview({
         plugins={plugins}
         mode="static"
         parseIncompleteMarkdown={false}
+        rehypePlugins={previewRehypePlugins}
         components={{
           ...mermaidComponents,
           ...scrollportComponents,
