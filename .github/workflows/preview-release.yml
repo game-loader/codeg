@@ -101,7 +101,7 @@ jobs:
         include:
           - platform: darwin
             arch: arm64
-            runner: macos-latest
+            runner: macos-15-intel
             target: aarch64-apple-darwin
             bundle: dmg
     steps:
@@ -133,8 +133,8 @@ jobs:
           name: frontend-dist
           path: out/
 
-      # Stage an actual native binary before Tauri's build.rs can create a
-      # development placeholder. Every matrix entry uses a native runner.
+      # Stage actual sidecars before Tauri can create development placeholders.
+      # The target may differ from the host, so only execute sidecars natively.
       - name: Stage and verify desktop sidecars
         shell: bash
         env:
@@ -144,8 +144,13 @@ jobs:
           pnpm tauri:prepare-sidecars --target "$BUILD_TARGET"
           sidecar="src-tauri/binaries/codeg-mcp-$BUILD_TARGET"
           test -s "$sidecar"
-          "$sidecar" --help | grep -F 'codeg-mcp --parent-connection-id'
-          "src-tauri/binaries/codeg-cli-$BUILD_TARGET" --version | grep -F 'codeg-cli '
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            "$sidecar" --help | grep -F 'codeg-mcp --parent-connection-id'
+            "src-tauri/binaries/codeg-cli-$BUILD_TARGET" --version | grep -F 'codeg-cli '
+          else
+            lipo -verify_arch arm64 "$sidecar"
+            lipo -verify_arch arm64 "src-tauri/binaries/codeg-cli-$BUILD_TARGET"
+          fi
           helper_app="src-tauri/binaries/codeg-computer-helper.app"
           test -s "$helper_app/Contents/MacOS/codeg-computer-helper"
           codesign --verify --strict "$helper_app"
