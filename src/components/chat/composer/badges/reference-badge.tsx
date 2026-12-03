@@ -14,6 +14,7 @@ import { AgentIcon } from "@/components/agent-icon"
 import { AssistantAvatar } from "@/components/assistants/assistant-avatar"
 import { BotAvatar } from "@/components/personal-agent/bot-avatar"
 import { useOptionalBackendClient } from "@/contexts/backend-client-context"
+import { useWorkspaceRuntimeVisibility } from "@/contexts/workspace-runtime-visibility-context"
 import { followPersonalAgentLink } from "@/lib/personal-agent-notify"
 import { type AgentType, type RosterEntry } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -234,6 +235,7 @@ function AssistantReferenceBadge({
 }: ReferenceBadgeProps) {
   const t = useTranslations("PersonalAgent")
   const client = useOptionalBackendClient()
+  const { managed } = useWorkspaceRuntimeVisibility()
   const bot = useReferencedBot(data)
   const gone = bot === null && !!data.meta?.botUid
   // As its page names it: the primary with no name of its own by its role,
@@ -247,9 +249,12 @@ function AssistantReferenceBadge({
       }
     : data
   const open =
-    openable && bot && (!client || client.key === "local")
+    openable && bot && (managed || !client || client.key === "local")
       ? () =>
-          followPersonalAgentLink({ kind: "bot", bot_id: bot.id, row_id: null })
+          followPersonalAgentLink(
+            { kind: "bot", bot_id: bot.id, row_id: null },
+            client
+          )
       : undefined
   return (
     <BadgeChip

@@ -15,9 +15,9 @@ import {
 import { BetaBadge } from "@/components/ui/beta-badge"
 import { useBackendEventScope } from "@/hooks/use-runtime-event-scope"
 
-/** Rendered in the shared sidebar with the focused workspace's providers. */
-export function WorkspaceAssistantsSection() {
-  const dialogs = useSidebarRosterDialogs()
+/** Rendered in the shared sidebar with the home machine's providers. */
+export function WorkspaceAssistantsSection({ onOpen }: { onOpen: () => void }) {
+  const dialogs = useSidebarRosterDialogs(onOpen)
   const scope = useBackendEventScope()
   const key = useRemoteAssistantsFoldKey()
   const [expanded, setExpanded] = useState(() => !readAssistantsCollapsed(key))
@@ -51,7 +51,7 @@ export function WorkspaceAssistantsSection() {
           />
         )}
       />
-      {expanded && <SidebarAssistants dialogs={dialogs.api} />}
+      {expanded && <SidebarAssistants dialogs={dialogs.api} onOpen={onOpen} />}
       {dialogs.node}
     </>
   )

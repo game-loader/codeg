@@ -29,6 +29,7 @@ use super::dispatch::{work_of, DispatchAuth, DispatchRequest, FollowupAuth, Vali
 use super::engine::{enum_str, PersonalAgentEngine};
 use super::ledger;
 use super::messages::{MessageAuth, ResolvedMessage};
+use super::tools::workspace::WorkspaceTaskRequest;
 use crate::db::entities::personal_agent_dispatch::DispatchMode;
 use crate::db::entities::personal_agent_notice::{
     self as notice_entity, NoticeKind, NoticeLevel, NoticeState,
@@ -65,6 +66,10 @@ pub enum ProposalAction {
     },
     /// A message to another assistant, resolved when it was asked for.
     Message { message: ResolvedMessage },
+    WorkspaceTask {
+        request: WorkspaceTaskRequest,
+        config_revision: String,
+    },
 }
 
 /// What a call that the owner's settings send to them first came to.
@@ -660,6 +665,15 @@ impl PersonalAgentEngine {
         };
         let proposal: ProposalAction =
             serde_json::from_str(&notice.payload).map_err(|e| e.to_string())?;
+        if let ProposalAction::WorkspaceTask {
+            request,
+            config_revision,
+        } = &proposal
+        {
+            return self
+                .act_on_workspace_task(&notice, &proposal, request, config_revision, accept)
+                .await;
+        }
         if !accept {
             if !svc::move_notice(&self.db.conn, notice_id, from, NoticeState::Dismissed)
                 .await
@@ -687,6 +701,7 @@ impl PersonalAgentEngine {
             .await?;
         // Phase two: run it under the card's own operation id.
         let ran = match &proposal {
+            ProposalAction::WorkspaceTask { .. } => unreachable!("handled above"),
             ProposalAction::Dispatch { request, lineage } => match self
                 .validate_dispatch(request)
                 .await
@@ -807,6 +822,110 @@ impl PersonalAgentEngine {
         }
     }
 
+    async fn act_on_workspace_task(
+        self: &Arc<Self>,
+        notice: &notice_entity::Model,
+        proposal: &ProposalAction,
+        request: &WorkspaceTaskRequest,
+        config_revision: &str,
+        accept: bool,
+    ) -> Result<TimelineRow, String> {
+        // The primary engine outlives its row. Keep the owner we checked
+        // through both the outbox write and the reply on the original card.
+        let _life = super::bots::PRIMARY_LIFE.lock().await;
+        if !self.agent_row().await.is_some_and(|bot| Some(bot.id) == notice.bot_id) {
+            return Err("this workspace task belongs to a previous assistant".into());
+        }
+        let from = &[NoticeState::Open, NoticeState::Unknown];
+        if !accept {
+            self.move_workspace_card(notice, from, NoticeState::Dismissed, Value::Null, None)
+                .await?;
+            self.tell_brain(notice, proposal, "declined", None).await;
+            return self.card_row(notice).await;
+        }
+
+        self.move_workspace_card(notice, from, NoticeState::Acting, Value::Null, None)
+            .await?;
+        // The engine checks the binding and folder again and deduplicates the
+        // same request key if a previous acceptance was interrupted.
+        match request.accept(self, config_revision).await {
+            Ok(result) => {
+                self.move_workspace_card(
+                    notice,
+                    &[NoticeState::Acting],
+                    NoticeState::Acted,
+                    result.clone(),
+                    None,
+                )
+                .await?;
+                self.tell_brain(notice, proposal, "approved", Some(&result))
+                    .await;
+                self.card_row(notice).await
+            }
+            Err(error) => {
+                self.move_workspace_card(
+                    notice,
+                    &[NoticeState::Acting],
+                    NoticeState::Open,
+                    Value::Null,
+                    Some(&error),
+                )
+                .await?;
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) async fn recover_workspace_card(&self, notice: &notice_entity::Model) -> bool {
+        let Ok(proposal) = serde_json::from_str::<ProposalAction>(&notice.payload) else {
+            return false;
+        };
+        let ProposalAction::WorkspaceTask { request, config_revision } = &proposal else {
+            return false;
+        };
+        let Some(bot_id) = notice.bot_id else { return true };
+        let receipt = super::remote_work::recorded(self, bot_id, request, Some(config_revision)).await;
+        let (state, result) = match receipt {
+            Ok(Some(row)) => (NoticeState::Acted, super::tools::workspace::operation_data(row)),
+            Ok(None) => (NoticeState::Open, Value::Null),
+            Err(e) => {
+                tracing::warn!("[personal_agent] could not recover workspace task card #{}: {e}", notice.id);
+                return true;
+            }
+        };
+        if self.move_workspace_card(notice, &[NoticeState::Acting], state, result.clone(), None)
+            .await.is_ok() && state == NoticeState::Acted
+        {
+            self.tell_brain(notice, &proposal, "approved", Some(&result)).await;
+        }
+        true
+    }
+
+    async fn move_workspace_card(
+        &self,
+        notice: &notice_entity::Model,
+        from: &[NoticeState],
+        to: NoticeState,
+        result: Value,
+        error: Option<&str>,
+    ) -> Result<(), String> {
+        let row_id = notice.timeline_id.ok_or("the card's row is missing")?;
+        let row = self.card_row(notice).await?;
+        let mut data = row.data.ok_or("the card's data is missing")?;
+        data["state"] = json!(to);
+        data["result"] = result;
+        data["error"] = json!(error);
+        if !svc::move_notice_with_data(&self.db.conn, notice.id, from, to, row_id, &data)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            return Err("this card was answered already".into());
+        }
+        self.emit_rows(vec![self.card_row(notice).await?]);
+        self.emit(PersonalAgentChange::Status);
+        Ok(())
+    }
+
     /// What an assistant hears when the agent its work runs on cannot run,
     /// said to the owner instead on a card they accepted; anything else as
     /// it is.
@@ -882,6 +1001,9 @@ impl PersonalAgentEngine {
     ) {
         let what = match proposal {
             ProposalAction::Message { message } => format!("message to {}", message.to_name),
+            ProposalAction::WorkspaceTask { request, .. } => {
+                format!("workspace task \"{}\"", request.title)
+            }
             ProposalAction::Dispatch { request, .. } => {
                 format!(
                     "dispatch \"{}\" ({})",
@@ -915,6 +1037,12 @@ impl PersonalAgentEngine {
                 ),
                 (ProposalAction::Message { .. }, Some(r)) if r.get("message_id").is_some() => {
                     format!("The owner confirmed your {what}; it was sent as m{}.", r["message_id"])
+                }
+                (ProposalAction::WorkspaceTask { .. }, Some(r)) => {
+                    format!(
+                        "The owner confirmed your {what}. Workspace operation: {}.",
+                        r["operation_id"]
+                    )
                 }
                 _ => format!("The owner confirmed your {what}; it went out."),
             },

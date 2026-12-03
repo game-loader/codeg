@@ -25190,3 +25190,198 @@ async fn a_rule_card_of_a_failure_seen_to_from_the_row_expires_when_pressed() {
     assert_eq!(data_of(&card)["state"], "expired", "the card says so");
     assert_eq!(svc::queued_owner_rows(&engine.db.conn, bot).await.unwrap().len(), 1, "one message");
 }
+
+#[tokio::test]
+async fn workspace_tools_reject_worker_calls_and_invalid_primary_arguments() {
+    let (primary, tmp) = configured().await;
+    let worker_id = worker_row(&primary, "Worker").await;
+    let worker = PersonalAgentEngine::new_for_bot_test(
+        crate::db::AppDatabase {
+            conn: primary.db.conn.clone(),
+        },
+        tmp.path().to_path_buf(),
+        Some(worker_id),
+    );
+    for tool in [
+        "workspace_project_list",
+        "workspace_task_dispatch",
+        "workspace_task_status",
+    ] {
+        let out = call_tool(&worker, tool, json!({})).await;
+        assert!(
+            !out.ok && out.text.contains("only to the primary assistant"),
+            "{}",
+            out.text
+        );
+    }
+
+    let out = call_tool(
+        &primary,
+        "workspace_project_list",
+        json!({"host_url": "https://other.invalid"}),
+    )
+    .await;
+    assert!(
+        !out.ok && out.text.contains("unknown field"),
+        "{}",
+        out.text
+    );
+    let out = call_tool(
+        &primary,
+        "workspace_task_status",
+        json!({"operation_id": " "}),
+    )
+    .await;
+    assert!(!out.ok && out.text.contains("operation_id"), "{}", out.text);
+    let out = call_tool(
+        &primary,
+        "workspace_task_dispatch",
+        json!({
+            "host_id": 0, "project_id": 42, "instance_id": "server-a", "title": "Fix login",
+            "prompt": "Fix the regression", "request_key": "workspace-test",
+        }),
+    )
+    .await;
+    assert!(
+        !out.ok && out.text.contains("positive integers"),
+        "{}",
+        out.text
+    );
+}
+
+#[tokio::test]
+async fn a_workspace_task_confirmation_is_stable_and_revalidates_before_submission() {
+    use crate::db::service::remote_workspace_connection_service as remotes;
+
+    let (primary, _tmp) = configured().await;
+    let remote = remotes::create(
+        &primary.db.conn,
+        "Development server",
+        "http://127.0.0.1:1",
+        "owner-token",
+        &[],
+    )
+    .await
+    .unwrap();
+    primary
+        .apply_settings(&[change("prefs.confirm_dispatch", json!("code"))])
+        .await
+        .unwrap();
+    let args = json!({
+        "host_id": remote.id, "project_id": 42, "instance_id": "server-a", "title": "Fix login",
+        "prompt": "Fix the regression", "request_key": "workspace-test",
+    });
+
+    // Concurrent retries hold the same native card without contacting the host.
+    let (first, replay) = tokio::join!(
+        call_tool(&primary, "workspace_task_dispatch", args.clone()),
+        call_tool(&primary, "workspace_task_dispatch", args.clone())
+    );
+    assert!(first.ok && replay.ok, "{} / {}", first.text, replay.text);
+    assert_eq!(first.data["state"], "awaiting_owner");
+    assert_eq!(first.data["notice_id"], replay.data["notice_id"]);
+    assert_ne!(first.data["earlier"], replay.data["earlier"]);
+    let notice_id = first.data["notice_id"].as_i64().unwrap() as i32;
+    let card = last_card(&primary, "proposal").await;
+    let data = data_of(&card);
+    assert_eq!(data["action"], "workspace_task");
+    assert_eq!(data["display"]["prompt"], "Fix the regression");
+    assert_eq!(
+        data["display"]["project"],
+        format!("Development server · #{} / server-a / #42", remote.id)
+    );
+
+    let mut changed = args.clone();
+    changed["project_id"] = json!(43);
+    let conflict = call_tool(&primary, "workspace_task_dispatch", changed).await;
+    assert!(
+        !conflict.ok && conflict.text.contains("different workspace task"),
+        "{}",
+        conflict.text
+    );
+
+    remotes::update(
+        &primary.db.conn, remote.id, "Development server", "http://127.0.0.1:1",
+        "replacement-token", &[],
+    ).await.unwrap();
+    let error = primary.act_on_notice(notice_id, "accept").await.unwrap_err();
+    assert!(error.contains("connection changed"), "{error}");
+    remotes::delete(&primary.db.conn, remote.id).await.unwrap();
+    assert!(primary.act_on_notice(notice_id, "accept").await.is_err());
+    let card = last_card(&primary, "proposal").await;
+    assert_eq!(data_of(&card)["state"], "open", "owner can still decline");
+    let dismissed = primary.act_on_notice(notice_id, "dismiss").await.unwrap();
+    assert_eq!(dismissed.data.unwrap()["state"], "dismissed");
+    assert!(primary.act_on_notice(notice_id, "accept").await.is_err());
+
+    primary
+        .apply_settings(&[change("prefs.confirm_dispatch", json!("never"))])
+        .await
+        .unwrap();
+    let retry = call_tool(&primary, "workspace_task_dispatch", args).await;
+    assert!(!retry.ok, "{}", retry.text);
+    assert_eq!(retry.data["state"], "declined");
+    assert_eq!(retry.data["notice_id"], notice_id);
+}
+
+#[tokio::test]
+async fn confirming_a_workspace_task_exposes_the_durable_operation() {
+    use crate::db::service::remote_workspace_connection_service as remotes;
+
+    let (primary, tmp) = configured().await;
+    let remote = remotes::create(
+        &primary.db.conn,
+        "Development server",
+        "http://127.0.0.1:1",
+        "owner-token",
+        &[],
+    )
+    .await
+    .unwrap();
+    primary
+        .apply_settings(&[change("prefs.confirm_dispatch", json!("always"))])
+        .await
+        .unwrap();
+    let args = json!({
+        "host_id": remote.id, "project_id": 42, "instance_id": "server-a", "title": "Fix login",
+        "prompt": "Fix the regression", "request_key": "workspace-accept-test",
+    });
+    let held = call_tool(&primary, "workspace_task_dispatch", args.clone()).await;
+    assert_eq!(held.data["state"], "awaiting_owner", "{}", held.text);
+    let notice_id = held.data["notice_id"].as_i64().unwrap() as i32;
+    // Simulate a process exit just after the card started acting.
+    use crate::db::entities::personal_agent_notice::NoticeState;
+    assert!(svc::move_notice(
+        &primary.db.conn,
+        notice_id,
+        &[NoticeState::Open],
+        NoticeState::Acting
+    )
+    .await
+    .unwrap());
+    let recovered = restarted(&primary, &tmp).await;
+    let pending = call_tool(&recovered, "workspace_task_dispatch", args.clone()).await;
+    assert_eq!(pending.data["state"], "awaiting_owner", "{}", pending.text);
+    let accepted = recovered.act_on_notice(notice_id, "accept").await.unwrap();
+    let data = accepted.data.unwrap();
+    assert_eq!(data["state"], "acted");
+    let id = data["result"]["operation_id"].as_str().unwrap();
+    assert!(recovered.act_on_notice(notice_id, "accept").await.is_err());
+
+    // A different crash: the outbox insert committed but the process stopped
+    // before settling the card. Recovery must not ask for a second decision.
+    assert!(svc::move_notice(
+        &primary.db.conn, notice_id, &[NoticeState::Acted], NoticeState::Acting,
+    ).await.unwrap());
+    let again = restarted(&recovered, &tmp).await;
+    assert!(again.act_on_notice(notice_id, "dismiss").await.is_err());
+    let replay = call_tool(&again, "workspace_task_dispatch", args).await;
+    assert_eq!(replay.data["operation_id"], id, "{}", replay.text);
+    let status = call_tool(&again, "workspace_task_status", json!({"operation_id": id})).await;
+    assert!(status.ok, "{}", status.text);
+    assert_eq!(status.data["operation_id"], id);
+    assert_eq!(status.data["host_id"], remote.id);
+    assert_eq!(status.data["host_name"], "Development server");
+    assert_eq!(status.data["project_id"], 42);
+    assert_eq!(status.data["status"], "queued");
+}

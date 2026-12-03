@@ -128,16 +128,17 @@ export async function openPersonalAgentPage(
 /** In a workspace: take the requests other windows make. */
 export function listenPersonalAgentOpen(
   onOpen: (page: PersonalAgentPage) => void,
-  client: BackendClient | null = null
+  client: BackendClient | null = null,
+  managedWorkspace = false
 ): () => void {
   const disposers: Array<() => void> = []
   let cancelled = false
-  if (client) {
+  if (client || managedWorkspace) {
     const handler = (event: Event) => {
       const detail = (
         event as CustomEvent<{ client: BackendClient; page: unknown }>
       ).detail
-      if (detail?.client !== client) return
+      if (!detail || (!managedWorkspace && detail.client !== client)) return
       const page = personalAgentPageOf(detail.page)
       if (page) onOpen(page)
     }
@@ -176,6 +177,21 @@ export function listenPersonalAgentOpen(
     cancelled = true
     for (const d of disposers) d()
   }
+}
+
+/** Consume the ordinary assistant entry in the window that owns the URL. */
+export function takePersonalAgentOpenParam(): PersonalAgentPage | null {
+  const params = new URLSearchParams(window.location.search)
+  const asked = params.get(PERSONAL_AGENT_OPEN_PARAM)
+  if (asked === null) return null
+  params.delete(PERSONAL_AGENT_OPEN_PARAM)
+  const rest = params.toString()
+  window.history.replaceState(
+    window.history.state,
+    "",
+    `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`
+  )
+  return personalAgentPageOf(asked)
 }
 
 export function useOpenPersonalAgentPage() {

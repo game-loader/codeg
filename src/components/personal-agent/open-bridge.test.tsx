@@ -17,7 +17,9 @@ const h = vi.hoisted(() => ({
 }))
 
 vi.mock("@/contexts/workbench-route-context", () => ({
-  useWorkbenchRoute: () => ({ setRoute: h.setRoute }),
+  useWorkbenchRoute: () => ({
+    openRuntimeAssistant: () => h.setRoute("personalAgent"),
+  }),
 }))
 vi.mock("@/contexts/personal-agent-context", () => ({
   usePrimaryAgent: () => ({ snapshot: { agent: { id: 1 } } }),
@@ -70,7 +72,7 @@ describe("following a notification in the workspace", () => {
       const activate = vi.fn()
       render(
         <Wrapper>
-          <PersonalAgentOpenBridge onOpen={activate} />
+          <PersonalAgentOpenBridge managed onOpen={activate} />
         </Wrapper>
       )
       return { client, store, activate }

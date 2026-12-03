@@ -9,9 +9,25 @@ use codeg_lib::web::{
     WebServerState,
 };
 
+#[path = "codeg_server/assistant_peer.rs"]
+mod assistant_peer;
+
 fn main() -> ExitCode {
     if let Some(code) = codeg_lib::ssh_askpass::run_if_requested() {
         return ExitCode::from(code);
+    }
+
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("assistant-peer") => return assistant_peer::run(&args[2..]),
+        Some("--help" | "-h") if args.len() == 2 => {
+            println!(
+                "Usage: codeg-server [--supervise]\n       codeg-server --version\n       \
+                 codeg-server assistant-peer --help\n\nServer settings are read from the environment."
+            );
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
 
     // Capture our own executable path before anything can rename it (an
@@ -20,7 +36,6 @@ fn main() -> ExitCode {
     codeg_lib::update::runtime::prime_self_exe();
 
     // Support --version flag
-    let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;

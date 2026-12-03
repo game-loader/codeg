@@ -1429,8 +1429,86 @@
     }
   },
   {
+    "name": "workspace_project_list",
+    "description": "List projects on the owner's configured remote Codeg workspaces, with host_id, instance_id and project_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "workspace_task_dispatch",
+    "description": "Queue a task on a remote Codeg project. Copy the target IDs from workspace_project_list. The owner may need to confirm. Results arrive as events.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "project_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000,
+          "description": "Self-contained task instructions."
+        },
+        "request_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Unique per task. Reuse it with the same arguments when retrying this call."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "host_id",
+        "instance_id",
+        "project_id",
+        "title",
+        "prompt",
+        "request_key"
+      ]
+    }
+  },
+  {
+    "name": "workspace_task_status",
+    "description": "Read a remote task's status and available result. Completion arrives automatically.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "From workspace_task_dispatch or its approval."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "operation_id"
+      ]
+    }
+  },
+  {
     "name": "project_list",
-    "description": "List projects a task/session dispatch can target: id, name, path, open, watched.",
+    "description": "List local task/session projects: id, name, path, open, watched. For remote projects use workspace_project_list if available.",
     "inputSchema": {
       "type": "object",
       "properties": {}
@@ -1438,7 +1516,7 @@
   },
   {
     "name": "dispatch",
-    "description": "Start a work session; returns its id at once, results come as events. task: board task in the project's worktree (code changes); chat: no project; session: the project's checkout (reading, or in-place changes the owner asked for). If it needs the owner's confirmation the answer says so; do not re-dispatch. Work for another assistant goes to bot_message; more work on a branch of yours already running goes to dispatch_followup.",
+    "description": "Start local work. Task: board and worktree for code changes. Chat: no project. Session: project checkout for investigation or requested in-place edits. Returns an id or asks for confirmation. Results arrive as events. Use dispatch_followup on existing work and bot_message to hand work to another assistant. For remote tasks use workspace_task_dispatch if available.",
     "inputSchema": {
       "type": "object",
       "required": [

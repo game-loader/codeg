@@ -47,6 +47,7 @@ import {
 } from "@/contexts/backend-stores-selection-context"
 import { useAskDrawerStore } from "@/components/conversations/use-ask-drawer-store"
 import { useBackendEventScope } from "@/hooks/use-runtime-event-scope"
+import { useWorkspaceRuntimeVisibility } from "@/contexts/workspace-runtime-visibility-context"
 import { messageFingerprint } from "@/lib/message-check"
 import { toErrorMessage } from "@/lib/app-error"
 import { followPersonalAgentLink } from "@/lib/personal-agent-notify"
@@ -475,7 +476,8 @@ function CheckMark({
 }) {
   const t = useTranslations("MessageCheck")
   const client = useOptionalBackendClient()
-  const canOpenAssistant = !client || client.key === "local"
+  const { managed } = useWorkspaceRuntimeVisibility()
+  const canOpenAssistant = managed || !client || client.key === "local"
   const ctx = useMessageChecks()
   const word = useVerdictWord()
   const noteOf = useCheckNote()
@@ -568,11 +570,14 @@ function CheckMark({
               variant="ghost"
               onClick={() => {
                 ctx.setOpenId(null)
-                followPersonalAgentLink({
-                  kind: "bot",
-                  bot_id: check.bot_id,
-                  row_id: check.row_id,
-                })
+                followPersonalAgentLink(
+                  {
+                    kind: "bot",
+                    bot_id: check.bot_id,
+                    row_id: check.row_id,
+                  },
+                  client
+                )
               }}
             >
               {t("inAssistant")}

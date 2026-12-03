@@ -10,7 +10,9 @@ import {
 } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createPortal } from "react-dom"
-import { MultiHostWorkspace } from "./multi-host-workspace"
+import { MultiHostWorkspace, type RuntimeChrome } from "./multi-host-workspace"
+import { openPersonalAgentPage } from "@/lib/personal-agent-open"
+import { ASSISTANT_LAST_VIEW_KEY } from "./shared-assistant-home"
 import { ConversationDetailPanel } from "@/components/conversations/conversation-detail-panel"
 import { useBackendClient } from "@/contexts/backend-client-context"
 import { useBackendStores } from "@/contexts/backend-stores-context"
@@ -233,12 +235,26 @@ async function addProject(choice: "openProjectFolder" | "cloneProject") {
   )
 }
 
-function Probe({ runtime }: { runtime: BackendRuntime }) {
+function Probe({
+  runtime,
+  chrome,
+}: {
+  runtime: BackendRuntime
+  chrome?: RuntimeChrome
+}) {
   const client = useBackendClient()
   const stores = useBackendStores()
   const visibility = useWorkspaceRuntimeVisibility()
   const remote = useRemoteConnection()
   const [routeId, navigate] = useState<WorkbenchRouteId>("conversations")
+  const [openedPage, setOpenedPage] = useState<string>()
+  useEffect(() => {
+    if (!chrome?.assistantRequest) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- model the runtime bridge handling a shell request
+    setOpenedPage(chrome.assistantRequest.page)
+    navigate("personalAgent")
+    chrome.activate()
+  }, [chrome])
   const [selected, select] = useState<WindowResourceRef>({
     backendKey: client.key,
     kind: "conversation",
@@ -248,6 +264,7 @@ function Probe({ runtime }: { runtime: BackendRuntime }) {
   const [files, setFiles] = useState(true)
   const view = useMemo<RuntimeView>(
     () => ({
+      assistantAvailability: "supported",
       hydrated: true,
       tabs: [
         {
@@ -280,7 +297,10 @@ function Probe({ runtime }: { runtime: BackendRuntime }) {
       sidebarOpen: false,
       terminalOpen: false,
       auxOpen: false,
-      select,
+      select: (ref) => {
+        select(ref)
+        navigate("conversations")
+      },
       close: (ref) => {
         if (ref.kind === "file") setFiles(false)
       },
@@ -350,6 +370,7 @@ function Probe({ runtime }: { runtime: BackendRuntime }) {
       data-testid={`probe-${client.key}`}
       data-visible={visibility.visible}
       data-focused={visibility.focused}
+      data-assistant-page={openedPage}
     >
       <span>
         {client.key} · {remote?.connection?.id ?? "local"} · {routeId}
@@ -396,7 +417,7 @@ async function mount() {
     <MultiHostWorkspace
       renderWorkspace={(runtime, chrome) => (
         <>
-          <Probe runtime={runtime} />
+          <Probe runtime={runtime} chrome={chrome} />
           {chrome?.assistantsHost &&
             createPortal(
               <span>{runtime.client.key} roster</span>,
@@ -505,21 +526,115 @@ it.each(["Projects", "Machines"])(
 )
 
 describe("single-window machine integration", () => {
-  it("keeps the assistant roster in the sidebar of its focused owner", async () => {
+  it("keeps the home roster mounted across focus and routes a remote entry to it", async () => {
     await mount()
-    expect(screen.getByText("local roster").closest("aside")).not.toBeNull()
+    const roster = screen.getByText("local roster")
+    expect(roster.closest("aside")).not.toBeNull()
     fireEvent.click(
       screen.getByRole("tab", { name: "Same conversation Machine B" })
     )
-    expect(screen.queryByText("local roster")).toBeNull()
+    expect(screen.getByText("local roster")).toBe(roster)
+    expect(screen.queryByText("remote:2 roster")).toBeNull()
+    await act(() =>
+      openPersonalAgentPage("persona", mocks.runtimes.get("remote:2")!.client)
+    )
+    expect(screen.getByTestId("probe-local")).toHaveAttribute(
+      "data-focused",
+      "true"
+    )
+    expect(screen.getByTestId("probe-local")).toHaveAttribute(
+      "data-assistant-page",
+      "persona"
+    )
+    expect(screen.getByTestId("probe-remote:2")).not.toHaveAttribute(
+      "data-assistant-page"
+    )
+  })
+
+  it("remembers the remote home and opens it on startup from a different machine", async () => {
+    const first = await mount()
+    const connect = async () => {
+      await act(() =>
+        mocks.runtimes.get("remote:2")!.client.transport.call("health")
+      )
+    }
+    await connect()
+    fireEvent.change(
+      screen.getByRole("combobox", { name: messages.MultiHost.assistantHome }),
+      {
+        target: { value: "remote:2" },
+      }
+    )
     expect(screen.getByText("remote:2 roster").closest("aside")).not.toBeNull()
+    expect(screen.getByTestId("probe-remote:2")).toHaveAttribute(
+      "data-focused",
+      "true"
+    )
+    expect(localStorage.getItem(ASSISTANT_LAST_VIEW_KEY)).toBe("personalAgent")
+    first.unmount()
+    saveWindowLayout(emptyWindowLayout())
+    await mount()
+    await connect()
+    expect(
+      screen.getByRole("combobox", { name: messages.MultiHost.assistantHome })
+    ).toHaveValue("remote:2")
+    expect(screen.getByTestId("probe-remote:2")).toHaveAttribute(
+      "data-focused",
+      "true"
+    )
+    expect(screen.getByTestId("probe-remote:2")).toHaveAttribute(
+      "data-assistant-page",
+      "assistants"
+    )
+  })
+
+  it("keeps the selected home while offline, unsupported, or deleted", async () => {
+    await mount()
+    fireEvent.change(
+      screen.getByRole("combobox", { name: messages.MultiHost.assistantHome }),
+      {
+        target: { value: "remote:2" },
+      }
+    )
     fireEvent.click(
       screen.getByRole("tab", {
         name: `Same conversation ${messages.MultiHost.local}`,
       })
     )
-    expect(screen.getByText("local roster").closest("aside")).not.toBeNull()
+    act(() => mocks.remotes.get(2)!.config.onDisconnected?.())
+    const open = screen.getByRole("button", {
+      name: messages.MultiHost.assistantOpen,
+    })
+    fireEvent.click(open)
+    expect(screen.getByText(/is offline/)).toBeVisible()
+    expect(screen.getByTestId("probe-local")).toHaveAttribute(
+      "data-focused",
+      "true"
+    )
+    expect(screen.getByTestId("probe-local")).not.toHaveAttribute(
+      "data-assistant-page"
+    )
     expect(screen.queryByText("remote:2 roster")).toBeNull()
+    expect(screen.queryByText("local roster")).toBeNull()
+
+    const runtime = mocks.runtimes.get("remote:2")!
+    await act(async () => {
+      runtime.publishView({
+        ...runtime.getSnapshot()!,
+        assistantAvailability: "unsupported",
+      })
+      await runtime.client.transport.call("health")
+    })
+    expect(screen.getByText(/version that supports assistants/)).toBeVisible()
+    expect(screen.getByTestId("probe-local")).toHaveAttribute(
+      "data-focused",
+      "true"
+    )
+
+    mocks.list.mockResolvedValue([connection(1)])
+    await act(async () => window.dispatchEvent(new Event("focus")))
+    expect(screen.getByText(/was removed or changed/)).toBeVisible()
+    expect(screen.queryByText("local roster")).toBeNull()
   })
 
   it("shows live attention only on the owner of a duplicated conversation id", async () => {

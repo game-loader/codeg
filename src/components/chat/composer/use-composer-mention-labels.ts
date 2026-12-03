@@ -56,6 +56,7 @@ export function useComposerMentionLabels(): ComposerMentionLabels {
   const route = useOptionalWorkbenchRoute()
   const setRoute = route?.setRoute
   const available = route?.personalAgentAvailable !== false
+  const shared = route?.sharedAssistant === true
   const uiLabels = useMemo<MentionUiLabels>(
     () => ({
       empty: t("mentionEmpty"),
@@ -63,30 +64,36 @@ export function useComposerMentionLabels(): ComposerMentionLabels {
       listbox: t("mentionListLabel"),
       more: t("mentionMore"),
       count: (count: number) => t("mentionCount", { count }),
-      manageAssistants: available
-        ? {
-            label: t("mentionManageAssistants"),
-            open: () => {
-              if (setRoute) {
-                // The assistants: the primary's conversation, whichever one
-                // the page showed last.
-                const ui = uiStore.getState()
-                ui.setViewBot(null)
-                ui.showConversation()
-                showSidebarAssistants()
-                setRoute("personalAgent")
-                return
-              }
-              void openPersonalAgentPage("assistants").catch((e) =>
-                toast.error(toErrorMessage(e))
-              )
-            },
-          }
-        : undefined,
+      manageAssistants:
+        available || shared
+          ? {
+              label: t("mentionManageAssistants"),
+              open: () => {
+                if (shared && setRoute) {
+                  setRoute("personalAgent")
+                  return
+                }
+                if (setRoute) {
+                  // The assistants: the primary's conversation, whichever one
+                  // the page showed last.
+                  const ui = uiStore.getState()
+                  ui.setViewBot(null)
+                  ui.showConversation()
+                  showSidebarAssistants()
+                  setRoute("personalAgent")
+                  return
+                }
+                void openPersonalAgentPage("assistants").catch((e) =>
+                  toast.error(toErrorMessage(e))
+                )
+              },
+            }
+          : undefined,
     }),
     [
       t,
       available,
+      shared,
       setRoute,
       showSidebarAssistants,
       openPersonalAgentPage,

@@ -232,6 +232,14 @@ Tell them to pick it in your settings, or hand the work to another assistant wit
     }
 }
 
+const WORKSPACE_TOOL_NOTES: &str = "For work on another Codeg workspace, when the workspace tools \
+are available, use `workspace_project_list` to find the target. Copy its host_id, instance_id and \
+project_id into `workspace_task_dispatch`, with a self-contained prompt and a unique request_key. \
+The peer receives the title and prompt. Include only the context the owner wants shared for this task. \
+Reuse the exact arguments and key if the call must be retried. An awaiting_owner response means \
+the owner must answer the confirmation card before the task is queued. Results arrive as events. \
+For a status check use `workspace_task_status` with the operation_id.";
+
 const TOOL_NOTES: &str = "You do work yourself with `dispatch`: it opens a work session (modes: \
 `task` for code changes in a project's worktree, `chat` for work outside any project, `session` for \
 investigating a project's current checkout); continue it with `dispatch_followup`; stop one that is \
@@ -529,11 +537,16 @@ follow one when they ask for what it is for, and stop where it says to wait for 
         team = section("Your team", input.team),
         tools = section(
             "Tools",
-            &format!(
-                "{TOOL_NOTES}\n{}\n{}",
-                card_notes(input.cards, input.skill),
-                own_work_line(input.own_work)
-            )
+            &[
+                TOOL_NOTES,
+                if id.worker { "" } else { WORKSPACE_TOOL_NOTES },
+                &card_notes(input.cards, input.skill),
+                &own_work_line(input.own_work),
+            ]
+            .into_iter()
+            .filter(|note| !note.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
         ),
     );
     Card { text, trimmed }

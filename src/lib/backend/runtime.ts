@@ -178,6 +178,7 @@ export const runtimeRecoveryStore = new RuntimeRecoveryStore()
 
 /** Snapshots contain metadata; text is read only at a recovery checkpoint. */
 export interface RuntimeView {
+  assistantAvailability?: import("@/components/workspace/use-assistant-availability").AssistantAvailability
   hydrated: boolean
   tabs: readonly WindowResourceTab[]
   selected: WindowResourceRef | null

@@ -69,6 +69,7 @@ pub mod projects;
 pub mod reach;
 pub mod ready;
 pub mod refusal;
+pub(crate) mod remote_work;
 pub mod reminders;
 pub mod routines;
 pub mod rules;

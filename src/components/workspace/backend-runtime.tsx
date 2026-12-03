@@ -45,6 +45,7 @@ import { cn } from "@/lib/utils"
 import { FileTabAddMenu } from "@/components/files/file-workspace-tab-bar"
 import { RuntimeTabMenu } from "./runtime-tab-menu"
 import { useConversationAttentionIndex } from "@/hooks/use-conversation-attention"
+import type { AssistantAvailability } from "./use-assistant-availability"
 
 /** A stable host node: focus/split changes update style, never its providers. */
 export function BackendRuntimeView({
@@ -89,8 +90,14 @@ export function BackendRuntimeView({
                 style={style}
                 aria-hidden={!visible}
                 inert={!visible || undefined}
-                onPointerDownCapture={onFocus}
-                onFocusCapture={onFocus}
+                onPointerDownCapture={(event) => {
+                  if (event.currentTarget.contains(event.target as Node))
+                    onFocus()
+                }}
+                onFocusCapture={(event) => {
+                  if (event.currentTarget.contains(event.target as Node))
+                    onFocus()
+                }}
               >
                 {children}
               </div>
@@ -103,7 +110,13 @@ export function BackendRuntimeView({
 }
 
 /** Must be mounted inside WorkspaceLayoutInner's existing provider tree. */
-export function RuntimeBridge({ runtime }: { runtime: BackendRuntime }) {
+export function RuntimeBridge({
+  runtime,
+  assistantAvailability,
+}: {
+  runtime: BackendRuntime
+  assistantAvailability?: AssistantAvailability
+}) {
   const { focused, visible } = useWorkspaceRuntimeVisibility()
   const [tabAddMenuHost, setTabAddMenuHost] = useState<HTMLDivElement | null>(
     null
@@ -360,6 +373,7 @@ export function RuntimeBridge({ runtime }: { runtime: BackendRuntime }) {
   )
   const view = useMemo<RuntimeView>(
     () => ({
+      assistantAvailability,
       hydrated,
       tabs,
       selected,
@@ -392,6 +406,7 @@ export function RuntimeBridge({ runtime }: { runtime: BackendRuntime }) {
       captureComposerDrafts,
     }),
     [
+      assistantAvailability,
       tabs,
       selected,
       hydrated,

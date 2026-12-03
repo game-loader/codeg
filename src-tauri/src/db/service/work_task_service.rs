@@ -22,9 +22,10 @@ use chrono::Utc;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, ConnectionTrait,
-    DatabaseConnection, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set, TransactionTrait,
+    DatabaseConnection, DbBackend, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
 };
+use sha2::{Digest, Sha256};
 
 use crate::db::entities::work_task::WorkTaskStatus;
 use crate::db::entities::{
@@ -782,6 +783,153 @@ pub async fn create(
         // Not a dispatch's: nothing to hook up, nothing to refuse it.
         Made::Bind(_) => Err(DbError::Validation("no dispatch to hook the task up to".into())),
     }
+}
+
+pub(crate) async fn peer_instance_id(db: &impl ConnectionTrait) -> Result<String, DbError> {
+    let row = db
+        .query_one(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT instance_id FROM personal_agent_peer_identity WHERE singleton = 1",
+        ))
+        .await?
+        .ok_or_else(|| DbError::Migration("missing peer instance identity".into()))?;
+    Ok(row.try_get("", "instance_id")?)
+}
+
+async fn require_peer_instance(
+    db: &impl ConnectionTrait,
+    instance_id: &str,
+) -> Result<(), DbError> {
+    if peer_instance_id(db).await? != instance_id {
+        return Err(DbError::Conflict(
+            "peer instance ID does not match this database".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Submit once to the board. Its existing planned-start scheduler picks up
+/// the durable start intent even if the server goes down after this commit.
+pub(crate) async fn submit_peer_task(
+    conn: &DatabaseConnection,
+    instance_id: &str,
+    operation_id: &str,
+    folder_id: i32,
+    title: String,
+    prompt: String,
+) -> Result<(work_task::Model, bool), DbError> {
+    let request = serde_json::json!([folder_id, title, prompt]);
+    let request_hash = format!("{:x}", Sha256::digest(request.to_string()));
+    let txn = conn.begin().await?;
+    // Reserve SQLite's writer before reading the receipt. A concurrent
+    // submission then sees the winner's row, or creates the task if it rolled
+    // back. A read-first transaction can fail while upgrading its lock.
+    txn.execute_unprepared("UPDATE personal_agent_peer_identity SET singleton = 1 WHERE 0")
+        .await?;
+    require_peer_instance(&txn, instance_id).await?;
+    if let Some((task_id, saved_hash)) = peer_receipt(&txn, operation_id).await? {
+        if saved_hash != request_hash {
+            return Err(DbError::Conflict(
+                "operation ID already has a different request".into(),
+            ));
+        }
+        let task = task_for_peer_receipt(&txn, task_id).await?;
+        txn.commit().await?;
+        return Ok((task, false));
+    }
+
+    if prompt.trim().is_empty() {
+        return Err(DbError::Validation("prompt is required".into()));
+    }
+    let draft = WorkTaskDraft {
+        folder_id,
+        title,
+        config: serde_json::json!({
+            "display_text": prompt,
+            "prompt_blocks": [{ "type": "text", "text": prompt }],
+        }),
+    };
+    validate_draft(&draft)?;
+    folder::Entity::find_by_id(folder_id)
+        .filter(folder::Column::DeletedAt.is_null())
+        .filter(folder::Column::IsOpen.eq(true))
+        .filter(folder::Column::ParentId.is_null())
+        .filter(folder::Column::Kind.eq(folder::FolderKind::Regular))
+        .one(&txn)
+        .await?
+        .ok_or_else(|| DbError::NotFound("open project folder".into()))?;
+    let config = frozen_draft_config(&txn, folder_id, &draft.config).await?;
+    let max_order = work_task::Entity::find()
+        .filter(work_task::Column::FolderId.eq(folder_id))
+        .order_by_desc(work_task::Column::SortOrder)
+        .one(&txn)
+        .await?
+        .map_or(0, |task| task.sort_order);
+    let now = Utc::now();
+    let task =
+        insert_todo_row(&txn, &draft, config.to_string(), max_order, now, None, None).await?;
+    let mut task = task.into_active_model();
+    task.scheduled_at = Set(Some(now));
+    let task = task.update(&txn).await?;
+    record_event(
+        &txn,
+        task.id,
+        "created",
+        "agent",
+        Some(serde_json::json!({ "peer_operation_id": operation_id })),
+    )
+    .await?;
+    txn.execute(Statement::from_sql_and_values(
+        DbBackend::Sqlite,
+        "INSERT INTO personal_agent_peer_receipt (operation_id, request_hash, task_id)
+         VALUES (?, ?, ?)",
+        [operation_id.into(), request_hash.into(), task.id.into()],
+    ))
+    .await?;
+    txn.commit().await?;
+    Ok((task, true))
+}
+
+pub(crate) async fn peer_task_status(
+    conn: &DatabaseConnection,
+    instance_id: &str,
+    operation_id: &str,
+) -> Result<work_task::Model, DbError> {
+    require_peer_instance(conn, instance_id).await?;
+    let (task_id, _) = peer_receipt(conn, operation_id)
+        .await?
+        .ok_or_else(|| DbError::NotFound("peer operation".into()))?;
+    task_for_peer_receipt(conn, task_id).await
+}
+
+async fn peer_receipt(
+    db: &impl ConnectionTrait,
+    operation_id: &str,
+) -> Result<Option<(i32, String)>, DbError> {
+    let row = db
+        .query_one(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "SELECT task_id, request_hash FROM personal_agent_peer_receipt WHERE operation_id = ?",
+            [operation_id.into()],
+        ))
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    Ok(Some((
+        row.try_get("", "task_id")?,
+        row.try_get("", "request_hash")?,
+    )))
+}
+
+async fn task_for_peer_receipt(
+    db: &impl ConnectionTrait,
+    task_id: i32,
+) -> Result<work_task::Model, DbError> {
+    // Read soft-deleted tasks too. A deleted card must never cause a resend
+    // to recreate it, and its owner can still see how the operation ended.
+    work_task::Entity::find_by_id(task_id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbError::NotFound("task for peer operation".into()))
 }
 
 /// Create a task on behalf of a personal-agent dispatch. The ONLY path that

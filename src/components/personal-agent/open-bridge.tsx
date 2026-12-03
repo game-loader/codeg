@@ -17,15 +17,13 @@ import { useCallback, useEffect, useRef } from "react"
 import { useOptionalBackendClient } from "@/contexts/backend-client-context"
 import { usePrimaryAgent } from "@/contexts/personal-agent-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
-import { useWorkspaceRuntimeVisibility } from "@/contexts/workspace-runtime-visibility-context"
 import { useReducedMotion } from "@/hooks/use-chat-motion"
 import { uploadAvatarPngs } from "@/lib/personal-agent-avatar-png"
 import { listenPersonalAgentFollow } from "@/lib/personal-agent-notify"
 import {
   isBotTab,
-  personalAgentPageOf,
   listenPersonalAgentOpen,
-  PERSONAL_AGENT_OPEN_PARAM,
+  takePersonalAgentOpenParam,
   type PersonalAgentPage,
 } from "@/lib/personal-agent-open"
 import type { PersonalAgentNotifyLink } from "@/lib/types"
@@ -34,12 +32,19 @@ import { usePersonalAgentUiStore } from "@/stores/personal-agent-ui-store"
 
 import { useSessionLinkOpener } from "./session-link"
 
-export function PersonalAgentOpenBridge({ onOpen }: { onOpen?: () => void }) {
+export function PersonalAgentOpenBridge({
+  onOpen,
+  managed = false,
+  request,
+}: {
+  onOpen?: () => void
+  managed?: boolean
+  request?: { page: PersonalAgentPage }
+}) {
   const uiStore = usePersonalAgentUiStore()
   const client = useOptionalBackendClient()
-  const { managed } = useWorkspaceRuntimeVisibility()
   const showSidebarAssistants = useShowSidebarAssistants()
-  const { setRoute } = useWorkbenchRoute()
+  const { openRuntimeAssistant } = useWorkbenchRoute()
   const openSession = useSessionLinkOpener()
   const { snapshot } = usePrimaryAgent()
   const entries = useRoster()
@@ -59,34 +64,31 @@ export function PersonalAgentOpenBridge({ onOpen }: { onOpen?: () => void }) {
         ui.setViewBot(null)
         ui.showConversation()
         showSidebarAssistants()
-      } else if (isBotTab(page)) ui.openBotPage(page)
+      } else if (isBotTab(page))
+        ui.openBotPage(page, managed ? { bot: null } : undefined)
       else ui.openSettings(page)
-      setRoute("personalAgent")
+      openRuntimeAssistant()
       onOpenRef.current?.()
     },
-    [setRoute, showSidebarAssistants, uiStore]
+    [managed, openRuntimeAssistant, showSidebarAssistants, uiStore]
   )
 
-  useEffect(() => listenPersonalAgentOpen(open, client), [client, open])
+  useEffect(() => {
+    if (!managed) return listenPersonalAgentOpen(open, client)
+  }, [client, managed, open])
 
   useEffect(() => {
-    // A bare startup URL belongs to the window's original workspace. A
-    // separate remote window owns its own URL; embedded panes get client events.
-    if (managed && client?.key !== "local") return
-    const params = new URLSearchParams(window.location.search)
-    const asked = params.get(PERSONAL_AGENT_OPEN_PARAM)
-    if (asked != null) {
-      params.delete(PERSONAL_AGENT_OPEN_PARAM)
-      const rest = params.toString()
-      window.history.replaceState(
-        window.history.state,
-        "",
-        `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`
-      )
-      const page = personalAgentPageOf(asked)
-      if (page) open(page)
-    }
-  }, [client, managed, open])
+    if (managed) return
+    const page = takePersonalAgentOpenParam()
+    if (page) open(page)
+  }, [managed, open])
+
+  const handled = useRef<typeof request>(undefined)
+  useEffect(() => {
+    if (!request || handled.current === request) return
+    handled.current = request
+    open(request.page)
+  }, [request, open])
 
   // Who the primary is, for the page's "`null` is the primary".
   const who = useRef<{ primary: number | null; kinds: Map<number, string> }>({
@@ -117,9 +119,9 @@ export function PersonalAgentOpenBridge({ onOpen }: { onOpen?: () => void }) {
         ui.setPendingJump(
           link.row_id != null ? { bot: link.bot_id, row: link.row_id } : null
         )
-        setRoute("personalAgent")
+        openRuntimeAssistant()
       }, client),
-    [client, openSession, setRoute, uiStore]
+    [client, openSession, openRuntimeAssistant, uiStore]
   )
 
   useEffect(() => {

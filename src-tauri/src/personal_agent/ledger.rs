@@ -781,6 +781,9 @@ impl PersonalAgentEngine {
             .await
             .unwrap_or_default();
         for card in acting {
+            if card.kind == NoticeKind::Proposal && self.recover_workspace_card(&card).await {
+                continue;
+            }
             // A forge action's card settles by its own entry (7.4).
             if card.kind == NoticeKind::Forge {
                 self.settle_forge_card_at_boot(&card).await;

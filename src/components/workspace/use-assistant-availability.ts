@@ -18,11 +18,19 @@ export function supportsAssistantWorkspace(version: string | null): boolean {
   )
 }
 
-export function useAssistantAvailability(): boolean {
+export type AssistantAvailability =
+  | "checking"
+  | "supported"
+  | "unsupported"
+  | "unreachable"
+
+export function useAssistantAvailabilityStatus(
+  retry = 0
+): AssistantAvailability {
   const client = useOptionalBackendClient()
   const [result, setResult] = useState<{
     client: BackendClient
-    supported: boolean
+    availability: AssistantAvailability
   }>()
   useEffect(() => {
     if (!client || client.key === "local") return
@@ -31,10 +39,21 @@ export function useAssistantAvailability(): boolean {
       const current = ++revision
       try {
         const version = await readServerVersionStrict(client.platform)
-        if (current === revision)
-          setResult({ client, supported: supportsAssistantWorkspace(version) })
+        if (current === revision) {
+          setResult({
+            client,
+            availability: supportsAssistantWorkspace(version)
+              ? "supported"
+              : "unsupported",
+          })
+        }
       } catch {
-        // No answer yet. The owning transport will signal when it reconnects.
+        if (current === revision)
+          setResult((before) =>
+            before?.client === client && before.availability === "supported"
+              ? before
+              : { client, availability: "unreachable" }
+          )
       }
     }
     const off = client.platform.onTransportReady(() => void probe())
@@ -43,10 +62,11 @@ export function useAssistantAvailability(): boolean {
       revision++
       off?.()
     }
-  }, [client])
-  return (
-    !client ||
-    client.key === "local" ||
-    (result?.client === client && result.supported)
-  )
+  }, [client, retry])
+  if (!client || client.key === "local") return "supported"
+  return result?.client === client ? result.availability : "checking"
+}
+
+export function useAssistantAvailability(): boolean {
+  return useAssistantAvailabilityStatus() === "supported"
 }

@@ -93,24 +93,31 @@ export function useShowSidebarAssistants(): () => void {
 
 /** The section's dialogs — a new one goes to its conversation on the
  *  assistants page, wherever the workspace was. */
-export function useSidebarRosterDialogs() {
+export function useSidebarRosterDialogs(onOpen?: () => void) {
   const uiStore = usePersonalAgentUiStore()
-  const { setRoute } = useWorkbenchRoute()
+  const { openRuntimeAssistant } = useWorkbenchRoute()
   return useRosterDialogs({
     onMade: (made) => {
       if (!made.bot) return
       const ui = uiStore.getState()
       ui.setViewBot(made.bot.kind === "primary" ? null : made.bot.id)
       ui.showConversation()
-      setRoute("personalAgent")
+      openRuntimeAssistant()
+      onOpen?.()
     },
   })
 }
 
 /** The section's rows. */
-export function SidebarAssistants({ dialogs }: { dialogs: RosterDialogs }) {
+export function SidebarAssistants({
+  dialogs,
+  onOpen,
+}: {
+  dialogs: RosterDialogs
+  onOpen?: () => void
+}) {
   const { snapshot } = usePrimaryAgent()
-  const { routeId, setRoute } = useWorkbenchRoute()
+  const { routeId, openRuntimeAssistant } = useWorkbenchRoute()
   const readOnly = snapshot != null && snapshot.status.engine !== "here"
   return (
     <div data-pa-sidebar-assistants>
@@ -119,7 +126,10 @@ export function SidebarAssistants({ dialogs }: { dialogs: RosterDialogs }) {
         readOnly={readOnly}
         dialogs={dialogs}
         active={routeId === "personalAgent"}
-        onPick={() => setRoute("personalAgent")}
+        onPick={() => {
+          openRuntimeAssistant()
+          onOpen?.()
+        }}
       />
     </div>
   )

@@ -107,7 +107,7 @@ import { WorkbenchRouteConversationSync } from "@/components/workspace/workbench
 import { PersonalAgentOpenBridge } from "@/components/personal-agent/open-bridge"
 import { PersonalAgentNotifier } from "@/components/personal-agent-notifier"
 import { PresenceHeartbeat } from "@/components/presence-heartbeat"
-import { useAssistantAvailability } from "@/components/workspace/use-assistant-availability"
+import { useAssistantAvailabilityStatus } from "@/components/workspace/use-assistant-availability"
 import { WorkspaceRestoreNotices } from "@/components/workspace/workspace-restore-notices"
 import { HeavyPluginsWarmup } from "@/components/ai-elements/heavy-plugins-warmup"
 import {
@@ -1540,10 +1540,16 @@ function WorkspaceLayoutInner({
   runtime?: BackendRuntime
   chrome?: RuntimeChrome
 }) {
-  const personalAgentAvailable = useAssistantAvailability()
+  const availability = useAssistantAvailabilityStatus(chrome?.assistantRetry)
+  const personalAgentAvailable = availability === "supported"
   const workbench = (
-    <WorkbenchRouteProvider personalAgentAvailable={personalAgentAvailable}>
-      {runtime && <RuntimeBridge runtime={runtime} />}
+    <WorkbenchRouteProvider
+      personalAgentAvailable={personalAgentAvailable}
+      onOpenAssistant={chrome?.requestAssistant}
+    >
+      {runtime && (
+        <RuntimeBridge runtime={runtime} assistantAvailability={availability} />
+      )}
       <WorkbenchRouteConversationSync />
       <TaskFromMessageHost />
       {(!runtime || runtime.client.key === "local") && (
@@ -1559,9 +1565,16 @@ function WorkspaceLayoutInner({
         <>
           <PresenceHeartbeat />
           <PersonalAgentNotifier />
-          <PersonalAgentOpenBridge onOpen={chrome?.activate} />
+          <PersonalAgentOpenBridge
+            managed={!!runtime}
+            request={chrome?.assistantRequest}
+            onOpen={chrome?.activate}
+          />
           {chrome?.assistantsHost &&
-            createPortal(<WorkspaceAssistantsSection />, chrome.assistantsHost)}
+            createPortal(
+              <WorkspaceAssistantsSection onOpen={chrome.activate} />,
+              chrome.assistantsHost
+            )}
         </>
       )}
       <FolderLayoutShell>{children}</FolderLayoutShell>

@@ -975,6 +975,7 @@ pub struct SessionState {
     /// spawn seed before anything can read it, never inherited by a
     /// delegation child. Never on the snapshot.
     pub personal_agent: bool,
+    pub workspace_tasks: bool,
 
     /// The personal agent's replies, built from the events of the prompts its
     /// engine tagged (see [`crate::acp::reply_turn`]). Opened when such a
@@ -1142,6 +1143,7 @@ impl SessionState {
             cli_run: None,
             cli_output_schema: None,
             personal_agent: false,
+            workspace_tasks: false,
             reply_turns: Default::default(),
             turn_status_claim: None,
         }

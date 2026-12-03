@@ -1134,6 +1134,7 @@ impl ConnectionManager {
         emitter: EventEmitter,
         preferred_mode_id: Option<String>,
         preferred_config_values: BTreeMap<String, String>,
+        workspace_tasks: bool,
     ) -> Result<SpawnOutcome, AcpError> {
         self.spawn_agent_seeded(
             agent_type,
@@ -1146,6 +1147,7 @@ impl ConnectionManager {
             preferred_config_values,
             crate::acp::connection::SpawnSeed {
                 personal_agent: true,
+                workspace_tasks,
                 ..Default::default()
             },
         )

@@ -393,6 +393,8 @@ function ActionCard({
   // Offered for tonight at the wrap-up (6.5).
   const tonight = !uncertain && !confirm && data?.tonight === true
   const isMessage = action === "message"
+  const workspaceTarget =
+    action === "workspace_task" ? str(display, "project") : null
   const tc = (k: "open" | "acted" | "dismissed" | "accept" | "dismiss") =>
     t(`confirm.${k}` as "confirm.open")
 
@@ -512,7 +514,7 @@ function ActionCard({
             }
             meta={meta({
               mode,
-              folder: str(display, "project"),
+              folder: workspaceTarget ? null : str(display, "project"),
             })}
             chip={
               followupIntent ? (
@@ -527,6 +529,13 @@ function ActionCard({
             onOpen={openable ? () => openWork(target) : null}
           />
         )}
+        {workspaceTarget ? (
+          <SheetPart>
+            <p className="break-words text-xs leading-5 text-muted-foreground">
+              {workspaceTarget}
+            </p>
+          </SheetPart>
+        ) : null}
         {/* What the work is to do, as it will be sent. */}
         {!isMessage && text ? (
           <SheetPart>

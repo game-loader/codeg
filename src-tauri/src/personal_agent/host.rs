@@ -163,6 +163,7 @@ pub async fn run(host: Arc<EngineHost>) {
     tokio::spawn(host.clone().usage_sync_loop());
     // What the time machine searches is read as it changes (8.2).
     tokio::spawn(host.clone().history_loop());
+    tokio::spawn(super::remote_work::run(host.primary()));
 
     loop {
         match rx.recv().await {

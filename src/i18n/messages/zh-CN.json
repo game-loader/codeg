@@ -13767,6 +13767,16 @@
     "noWorktrees": "没有工作树",
     "unsupportedWorktrees": "请更新此机器的 Codeg Server，以管理完整的工作树列表。",
     "hostUnavailable": "此机器暂时不可用，其他机器仍可操作。",
+    "assistantOpen": "主助手",
+    "assistantHome": "助手所在机器",
+    "assistantStatus": {
+      "checking": "正在连接 {name}…",
+      "offline": "{name} 已离线。重新连接后可打开助手。",
+      "unauthorized": "请重新登录 {name} 以打开助手。",
+      "unreachable": "无法连接 {name}，请尝试刷新连接。",
+      "unsupported": "请将 {name} 更新到支持助手的版本。",
+      "missing": "{name} 的连接已移除或变更，请选择助手所在机器。"
+    },
     "openFailed": "无法打开工作区",
     "loading": "正在加载仓库",
     "switchMachine": "切换机器",

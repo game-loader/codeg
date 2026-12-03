@@ -13767,6 +13767,16 @@
     "noWorktrees": "No worktrees found",
     "unsupportedWorktrees": "Update this machine’s Codeg Server to manage all worktrees.",
     "hostUnavailable": "This machine is unavailable. Other machines remain usable.",
+    "assistantOpen": "Main assistant",
+    "assistantHome": "Assistant home machine",
+    "assistantStatus": {
+      "checking": "Connecting to {name}…",
+      "offline": "{name} is offline. Reconnect to open your assistant.",
+      "unauthorized": "Sign in to {name} again to open your assistant.",
+      "unreachable": "Could not reach {name}. Try refreshing the connection.",
+      "unsupported": "Update {name} to a version that supports assistants.",
+      "missing": "The connection to {name} was removed or changed. Choose a home machine."
+    },
     "openFailed": "Unable to open workspace",
     "loading": "Loading repositories",
     "switchMachine": "Switch machine",

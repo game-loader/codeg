@@ -423,6 +423,14 @@ export function EventCard({ item }: { item: EventItem }) {
   // Where it stood on the PR ladder then (8.5); older news says its state.
   const newsLadder = asLadder(data?.ladder)
   const mode = info?.mode ?? asMode(data?.mode)
+  const peer = data?.remote_work
+  const peerName =
+    peer &&
+    typeof peer === "object" &&
+    "hostName" in peer &&
+    typeof peer.hostName === "string"
+      ? peer.hostName
+      : null
   const excerpt = str(data, "excerpt")
   const cause = str(data, "cause")
   const rawNote = str(data, "note")
@@ -573,7 +581,7 @@ export function EventCard({ item }: { item: EventItem }) {
             meta({
               by,
               mode,
-              folder: info?.folder_name ?? null,
+              folder: info?.folder_name ?? peerName,
             }),
             mergedAs,
           ]

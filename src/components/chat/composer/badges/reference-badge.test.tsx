@@ -203,11 +203,10 @@ describe("ReferenceBadge — assistants", () => {
     const link = badgeOf(sent.container)
     expect(link.getAttribute("role")).toBe("link")
     fireEvent.click(link)
-    expect(follow).toHaveBeenCalledWith({
-      kind: "bot",
-      bot_id: 7,
-      row_id: null,
-    })
+    expect(follow).toHaveBeenCalledWith(
+      { kind: "bot", bot_id: 7, row_id: null },
+      null
+    )
   })
 
   it("names the primary with no name of its own by its role", () => {
@@ -239,11 +238,10 @@ describe("ReferenceBadge — assistants", () => {
     const badge = badgeOf(container)
     expect(badge).toHaveTextContent("Reviewer now")
     fireEvent.click(badge)
-    expect(follow).toHaveBeenCalledWith({
-      kind: "bot",
-      bot_id: 12,
-      row_id: null,
-    })
+    expect(follow).toHaveBeenCalledWith(
+      { kind: "bot", bot_id: 12, row_id: null },
+      null
+    )
   })
 
   it("shows an old link no assistant came from as the collaboration settings had it", () => {

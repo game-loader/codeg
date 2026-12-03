@@ -2725,6 +2725,7 @@ pub struct SpawnSeed {
     pub cli_root: Option<crate::cli_run::RootSeed>,
     /// The personal agent's own connection.
     pub personal_agent: bool,
+    pub workspace_tasks: bool,
 }
 
 /// Spawn an ACP agent process and run the connection loop in a background task.
@@ -2804,6 +2805,7 @@ pub async fn spawn_agent_connection(
     // The personal agent's connection, the same way: its tool group is decided
     // by the injection below, which reads this.
     initial_state.personal_agent = seed.personal_agent;
+    initial_state.workspace_tasks = seed.workspace_tasks;
     if agent_type == AgentType::Pi {
         initial_state.pi_enabled_model_patterns =
             crate::commands::acp::pi_enabled_model_patterns_for_env(&runtime_env, &launch_cwd);
@@ -8477,6 +8479,7 @@ struct CompanionFeatureFlags {
     taskboard: bool,
     /// The personal agent's tools: per-spawn, for its own connection only.
     personal_agent: bool,
+    workspace_tasks: bool,
     /// `browser_list_tabs` / `browser_snapshot`, gated by the browser-tools
     /// setting AND by there being a built-in browser at all — the tabs are
     /// native webviews this process owns, which server mode has none of.
@@ -8531,6 +8534,9 @@ fn companion_features_arg(flags: CompanionFeatureFlags) -> Option<String> {
     }
     if flags.personal_agent {
         features.push("personal_agent");
+        if flags.workspace_tasks {
+            features.push("workspace_tasks");
+        }
     }
     if flags.browser {
         features.push("browser");
@@ -8584,6 +8590,7 @@ struct LaunchGroups {
     /// delegation or board-authoring ones: it hands work out only through its
     /// own dispatch tool, which the runtime (not this connection) owns.
     personal_agent: bool,
+    workspace_tasks: bool,
 }
 
 async fn inject_codeg_mcp(
@@ -8677,6 +8684,7 @@ where
         automations: authoring.automations_enabled && !groups.personal_agent,
         taskboard: authoring.work_tasks_enabled && !groups.personal_agent,
         personal_agent: groups.personal_agent,
+        workspace_tasks: groups.workspace_tasks,
         // `cfg!` rather than a runtime probe: a browser tab is a native
         // webview owned by this process, and the server binary has no such
         // thing — what a web user sees in a "browser tab" is an iframe their
@@ -9894,6 +9902,7 @@ async fn run_connection_once(
                             tasks: s.owner_window_label == "work_task",
                             result: s.cli_output_schema.is_some(),
                             personal_agent: s.personal_agent,
+                            workspace_tasks: s.workspace_tasks,
                         }
                     };
                     inject_codeg_mcp(
@@ -49993,6 +50002,7 @@ mod tests {
                 tasks: false,
                 result: true,
                 personal_agent: false,
+                workspace_tasks: false,
             },
             HostToolsPolicy::Agent,
             || Some(PathBuf::from("/opt/codeg/codeg-mcp")),
@@ -50049,6 +50059,7 @@ mod tests {
             std::path::Path::new("/tmp"),
             LaunchGroups {
                 personal_agent: true,
+                workspace_tasks: false,
                 ..Default::default()
             },
             HostToolsPolicy::Default,
@@ -50231,6 +50242,7 @@ mod tests {
                 automations: true,
                 taskboard: true,
                 personal_agent: true,
+                workspace_tasks: true,
                 browser: true,
                 browser_eval: true,
                 academic: true,
@@ -50240,7 +50252,7 @@ mod tests {
             }),
             Some(
                 "delegation,feedback,ask,sessions,tasks,result,automations,taskboard,\
-                 personal_agent,browser,browser_eval,academic,computer,computer_launch,computer_clipboard"
+                 personal_agent,workspace_tasks,browser,browser_eval,academic,computer,computer_launch,computer_clipboard"
                     .to_string()
             )
         );
@@ -50249,6 +50261,7 @@ mod tests {
             only(|f| f.personal_agent = true),
             Some("personal_agent".to_string())
         );
+        assert_eq!(only(|f| f.workspace_tasks = true), None);
         assert_eq!(only(|f| f.computer_clipboard = true), None);
         // Computer use alone still gets a companion.
         assert_eq!(only(|f| f.computer = true), Some("computer".to_string()));

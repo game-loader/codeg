@@ -1946,6 +1946,18 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
   const eventOf = (rows: TimelineRow[]) =>
     itemOf(rows, "event") as Extract<MessageItem, { kind: "event" }>
 
+  it("names the remote machine without opening a local task with the same number", () => {
+    const result = card({
+      mode: "task",
+      state: "review",
+      remote_work: { hostName: "Build server", taskId: 7, folderId: 4 },
+    })
+    const { container } = draw(<EventCard item={eventOf([result])} />)
+    const head = container.querySelector("[data-pa-work]")!
+    expect(head.textContent).toContain("Kanban task · Build server")
+    expect(head).toBeDisabled()
+  })
+
   it("says its gist and why it failed until a reply reports it, the whole a click away", () => {
     const { container } = draw(<EventCard item={eventOf([card()])} />)
     expect(container.querySelector("[data-pa-gist]")?.textContent).toBe(

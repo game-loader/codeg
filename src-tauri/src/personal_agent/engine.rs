@@ -2747,6 +2747,7 @@ impl PersonalAgentEngine {
                 self.emitter.clone(),
                 config.agent_options.mode_id.clone(),
                 config.agent_options.config_values.clone(),
+                row.kind == BotKind::Primary,
             )
             .await
             .map_err(|e| e.to_string())?;
@@ -2829,6 +2830,7 @@ impl PersonalAgentEngine {
                 self.emitter.clone(),
                 mode_id,
                 values,
+                row.kind == BotKind::Primary,
             )
             .await
             .map_err(|e| e.to_string())?;

@@ -455,6 +455,18 @@ pub fn build_router_with_srn(
             post(handlers::assistants::assistant_list),
         )
         .route(
+            "/personal_agent_peer_projects",
+            post(handlers::personal_agent_peer::projects),
+        )
+        .route(
+            "/personal_agent_peer_submit",
+            post(handlers::personal_agent_peer::submit),
+        )
+        .route(
+            "/personal_agent_peer_status",
+            post(handlers::personal_agent_peer::status),
+        )
+        .route(
             "/personal_agent_get",
             post(handlers::personal_agent::personal_agent_get),
         )

@@ -71,14 +71,35 @@ import {
   selectFolderContext,
   openExistingConversation,
 } from "@/lib/backend/project-navigation"
-import { WorkbenchRouteActionsProvider } from "@/contexts/workbench-route-context"
+import {
+  lastBackendHomeRoute,
+  WorkbenchRouteActionsProvider,
+} from "@/contexts/workbench-route-context"
 import { UnifiedRuntimeNavigation } from "./unified-sidebar-controls"
 import { OwnedSessionCard } from "./owned-session-card"
 import { UNIFIED_SIDEBAR_TOGGLE_EVENT } from "@/lib/unified-sidebar-events"
 import { SHOW_SIDEBAR_ASSISTANTS_EVENT } from "@/components/personal-agent/sidebar-assistants"
+import {
+  listenPersonalAgentOpen,
+  takePersonalAgentOpenParam,
+  type PersonalAgentPage,
+} from "@/lib/personal-agent-open"
+import {
+  ASSISTANT_HOME_KEY,
+  ASSISTANT_LAST_VIEW_KEY,
+  SharedAssistantHomePicker,
+  assistantHomeHost,
+  assistantHomeStatus,
+  readAssistantHome,
+  saveAssistantHome,
+  type AssistantHome,
+} from "./shared-assistant-home"
 
 export interface RuntimeChrome {
   assistantsHost: HTMLDivElement | null
+  requestAssistant(): void
+  assistantRequest?: { page: PersonalAgentPage }
+  assistantRetry?: number
   activate(): void
 }
 
@@ -602,6 +623,96 @@ function WindowWorkspace({
   )
   const focusedRuntime = registry.get(focused)
   const focusedView = focusedRuntime?.getSnapshot()
+  const focusedRoute = focusedView?.routeId
+  const [assistantHome, setAssistantHome] = useState(readAssistantHome)
+  const [assistantRequest, setAssistantRequest] = useState<{
+    page: PersonalAgentPage
+  }>()
+  const [assistantRetry, setAssistantRetry] = useState(0)
+  const homeHost = assistantHomeHost(assistantHome, hosts)
+  const homeStatus = assistantHomeStatus(
+    homeHost,
+    homeHost && summaries.get(homeHost.key)?.view?.assistantAvailability,
+    connectionsLoaded,
+    connectionError !== null
+  )
+  const requestAssistantPage = useCallback(
+    (page: PersonalAgentPage) => {
+      setMachinesOpen(true)
+      setAssistantRequest({ page })
+    },
+    [setMachinesOpen]
+  )
+  const requestAssistant = useCallback(
+    () => requestAssistantPage("assistants"),
+    [requestAssistantPage]
+  )
+
+  useEffect(
+    () => listenPersonalAgentOpen(requestAssistantPage, null, true),
+    [requestAssistantPage]
+  )
+
+  // Restore the window's shared entry once. The old focused host's preference
+  // is used only when upgrading a window that has never saved the shared view.
+  const [startupHost] = useState(focused)
+  const restoredAssistant = useRef(false)
+  useEffect(() => {
+    if (restoredAssistant.current) return
+    restoredAssistant.current = true
+    const page = takePersonalAgentOpenParam()
+    let restore = false
+    try {
+      const kept = localStorage.getItem(ASSISTANT_LAST_VIEW_KEY)
+      restore =
+        kept === "personalAgent" ||
+        (kept === null && lastBackendHomeRoute(startupHost) === "personalAgent")
+    } catch {
+      // This window has no saved view.
+    }
+    if (page || restore) requestAssistantPage(page ?? "assistants")
+  }, [requestAssistantPage, startupHost])
+
+  useEffect(() => {
+    if (!focusedRoute || assistantRequest) return
+    try {
+      localStorage.setItem(
+        ASSISTANT_LAST_VIEW_KEY,
+        focused === homeHost?.key && focusedRoute === "personalAgent"
+          ? "personalAgent"
+          : "conversations"
+      )
+    } catch {
+      // This window still keeps its current view.
+    }
+  }, [focusedRoute, focused, homeHost?.key, assistantRequest])
+
+  const changeAssistantHome = useCallback(
+    (next: AssistantHome, open: boolean) => {
+      if (
+        next.key === assistantHome.key &&
+        next.baseUrl === assistantHome.baseUrl
+      )
+        return
+      const departing = homeHost && registry.get(homeHost.key)?.getSnapshot()
+      const wasOpen =
+        homeHost?.key === focused && departing?.routeId === "personalAgent"
+      if (departing?.routeId === "personalAgent")
+        departing.navigate("conversations")
+      setAssistantHome(next)
+      if (open || wasOpen) requestAssistant()
+    },
+    [assistantHome, homeHost, registry, focused, requestAssistant]
+  )
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === ASSISTANT_HOME_KEY)
+        changeAssistantHome(readAssistantHome(), false)
+    }
+    window.addEventListener("storage", sync)
+    return () => window.removeEventListener("storage", sync)
+  }, [changeAssistantHome])
   const split = layout.split !== "none" && layout.secondary !== null
   const actualTabs = hosts.flatMap((host) =>
     (summaries.get(host.key)?.view?.tabs ?? []).map((tab) => ({
@@ -786,6 +897,7 @@ function WindowWorkspace({
   }, [registry, summaries, focused, pendingSelection, setPendingSelection])
 
   const activateHost = (key: BackendKey) => {
+    setAssistantRequest(undefined)
     setPendingSelection(null)
     setFocused(key)
     if (key === layout.primary || (split && key === layout.secondary)) return
@@ -1150,6 +1262,27 @@ function WindowWorkspace({
             onOpenConversation={openConversation}
             renderSession={renderSession}
             onAssistantsHost={setAssistantsHost}
+            assistantHomeKey={assistantHome.key}
+            assistantControls={
+              <SharedAssistantHomePicker
+                home={assistantHome}
+                host={homeHost}
+                hosts={hosts}
+                status={homeStatus}
+                onChange={(host) => {
+                  saveAssistantHome(host)
+                  changeAssistantHome(host, true)
+                }}
+                onOpen={requestAssistant}
+                onRetry={() => {
+                  refreshConnections()
+                  if (homeHost) {
+                    refreshHost(homeHost.key, homeHost.generation)
+                    setAssistantRetry((retry) => retry + 1)
+                  }
+                }}
+              />
+            }
             onLocationTool={(key, folder, generation, tool) => {
               const runtime = resolveCatalogRuntime(
                 registry,
@@ -1174,6 +1307,7 @@ function WindowWorkspace({
                   ) !== runtime
                 )
                   return
+                setAssistantRequest(undefined)
                 const view = runtime.getSnapshot()
                 if (view) action(view)
               }
@@ -1198,7 +1332,9 @@ function WindowWorkspace({
                       <WorkbenchRouteActionsProvider
                         routeId={focusedView.routeId}
                         navigate={(route) =>
-                          act((view) => view.navigate(route))
+                          route === "personalAgent"
+                            ? requestAssistant()
+                            : act((view) => view.navigate(route))
                         }
                       >
                         <UnifiedRuntimeNavigation
@@ -1257,9 +1393,18 @@ function WindowWorkspace({
                 <div className="relative h-full min-h-0">
                   {renderWorkspace(runtime, {
                     assistantsHost:
-                      visible && host.key === focused && machinesOpen
+                      host === homeHost &&
+                      homeStatus === "supported" &&
+                      machinesOpen
                         ? assistantsHost
                         : null,
+                    requestAssistant,
+                    assistantRequest:
+                      host === homeHost && homeStatus === "supported"
+                        ? assistantRequest
+                        : undefined,
+                    assistantRetry:
+                      host === homeHost ? assistantRetry : undefined,
                     activate: () => {
                       if (registry.get(host.key) === runtime)
                         activateHost(host.key)

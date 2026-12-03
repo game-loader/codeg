@@ -181,6 +181,8 @@ pub struct CompanionFeatures {
     /// `item_update`, `timeline_read`) — injected only into the personal
     /// agent's own connection, which the app re-checks on every call.
     pub personal_agent: bool,
+    /// Remote workspace tools are offered only to the primary assistant.
+    pub workspace_tasks: bool,
     /// The built-in browser's agent surface: `browser_list_tabs` /
     /// `browser_snapshot` / `browser_console_messages` / `browser_screenshot`,
     /// the five action tools (`browser_click`, `browser_hover`,
@@ -250,6 +252,7 @@ impl CompanionFeatures {
                 automations: false,
                 taskboard: false,
                 personal_agent: false,
+                workspace_tasks: false,
                 browser: false,
                 browser_eval: false,
                 academic: false,
@@ -268,6 +271,7 @@ impl CompanionFeatures {
             automations: false,
             taskboard: false,
             personal_agent: false,
+            workspace_tasks: false,
             browser: false,
             browser_eval: false,
             academic: false,
@@ -287,6 +291,7 @@ impl CompanionFeatures {
                 "automations" => f.automations = true,
                 "taskboard" => f.taskboard = true,
                 "personal_agent" => f.personal_agent = true,
+                "workspace_tasks" => f.workspace_tasks = true,
                 "browser" => f.browser = true,
                 "browser_eval" => f.browser_eval = true,
                 "computer" => f.computer = true,
@@ -311,6 +316,9 @@ impl CompanionFeatures {
             "submit_result" => self.result,
             "create_automation" => self.automations,
             "create_work_task" => self.taskboard,
+            "workspace_project_list" | "workspace_task_dispatch" | "workspace_task_status" => {
+                self.personal_agent && self.workspace_tasks
+            }
             "project_list"
             | "dispatch"
             | "dispatch_followup"
@@ -1661,7 +1669,10 @@ async fn build_tools_call_spawn(
                 Box::pin(async move { client_create_work_task_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_authoring_result).await
         }
-        "project_list"
+        "workspace_project_list"
+        | "workspace_task_dispatch"
+        | "workspace_task_status"
+        | "project_list"
         | "dispatch"
         | "dispatch_followup"
         | "dispatch_answer"
@@ -4826,6 +4837,7 @@ mod tests {
             automations: false,
             taskboard: false,
             personal_agent: false,
+            workspace_tasks: false,
             browser: false,
             browser_eval: false,
             academic: false,
@@ -5459,6 +5471,7 @@ mod tests {
         automations: false,
         taskboard: false,
         personal_agent: false,
+        workspace_tasks: false,
         browser: false,
         browser_eval: false,
         academic: false,
@@ -5476,6 +5489,7 @@ mod tests {
         automations: false,
         taskboard: false,
         personal_agent: false,
+        workspace_tasks: false,
         browser: false,
         browser_eval: false,
         academic: false,
@@ -5493,6 +5507,7 @@ mod tests {
         automations: false,
         taskboard: false,
         personal_agent: false,
+        workspace_tasks: false,
         browser: false,
         browser_eval: false,
         academic: false,
@@ -5510,6 +5525,7 @@ mod tests {
         automations: false,
         taskboard: false,
         personal_agent: false,
+        workspace_tasks: false,
         browser: false,
         browser_eval: false,
         academic: false,
@@ -6080,6 +6096,7 @@ mod tests {
         automations: true,
         taskboard: false,
         personal_agent: false,
+        workspace_tasks: false,
         browser: false,
         browser_eval: false,
         academic: false,
@@ -6097,6 +6114,7 @@ mod tests {
         automations: false,
         taskboard: true,
         personal_agent: false,
+        workspace_tasks: false,
         browser: false,
         browser_eval: false,
         academic: false,
@@ -6135,6 +6153,7 @@ mod tests {
         automations: false,
         taskboard: false,
         personal_agent: true,
+        workspace_tasks: false,
         browser: false,
         browser_eval: false,
         computer: false,
@@ -6260,6 +6279,66 @@ mod tests {
         .to_string();
         let resp = unwrap_respond(dispatch_with_features(PERSONAL_AGENT_ONLY, &bad).await);
         assert_eq!(resp.error.expect("refused").code, -32602);
+    }
+
+    #[tokio::test]
+    async fn workspace_tools_are_listed_and_forwarded_for_the_primary_only() {
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let primary = CompanionFeatures::parse(Some("personal_agent,workspace_tasks"));
+        let tools = unwrap_respond(dispatch_with_features(primary, list).await)
+            .result
+            .unwrap();
+        for (name, required, sample) in [
+            ("workspace_project_list", json!([]), json!({})),
+            (
+                "workspace_task_dispatch",
+                json!([
+                    "host_id",
+                    "instance_id",
+                    "project_id",
+                    "title",
+                    "prompt",
+                    "request_key"
+                ]),
+                json!({"host_id": 1, "instance_id": "server-a", "project_id": 2, "title": "Fix",
+                       "prompt": "Fix the review finding", "request_key": "review-fix"}),
+            ),
+            (
+                "workspace_task_status",
+                json!(["operation_id"]),
+                json!({"operation_id": "operation"}),
+            ),
+        ] {
+            let schema = &tools["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap()["inputSchema"];
+            assert_eq!(
+                schema.get("required").cloned().unwrap_or_else(|| json!([])),
+                required,
+            );
+            assert_eq!(schema["additionalProperties"], false);
+            let call = json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": name, "arguments": sample }
+            })
+            .to_string();
+            assert!(matches!(
+                dispatch_with_features(primary, &call).await,
+                LineAction::Spawn(_)
+            ));
+            for other in [
+                PERSONAL_AGENT_ONLY,
+                CompanionFeatures::parse(Some("workspace_tasks")),
+            ] {
+                let names = list_tool_names(dispatch_with_features(other, list).await);
+                assert!(!names.iter().any(|n| n == name));
+                let refused = unwrap_respond(dispatch_with_features(other, &call).await);
+                assert_eq!(refused.error.unwrap().code, -32602);
+            }
+        }
     }
 
     #[test]
@@ -7130,6 +7209,7 @@ mod tests {
         automations: false,
         taskboard: false,
         personal_agent: false,
+        workspace_tasks: false,
         browser: true,
         browser_eval: false,
         academic: false,
@@ -8160,25 +8240,29 @@ mod tests {
         .contains("expect[0]"));
     }
 
-    /// Antigravity (`agy acp` 1.5.20) loads every MCP tool eagerly into one
-    /// budget — a little over 58 KB of tool JSON — and silently drops the
-    /// largest tools once a session goes over it: issue #1363's assistant lost
-    /// `dispatch`, `plan_create`, `routine_create` and twenty more that way.
-    /// Every tool here together has to stay well inside it, with room for what
-    /// `tools/list` adds at runtime (the assistant roster, `submit_result`).
-    /// Over the cap: say less in the descriptions, don't raise it.
+    /// Antigravity 1.5.20 silently drops large tools when a launch carries
+    /// over about 58 KB of schemas. Check the largest lists Codeg can inject
+    /// and leave room for runtime additions such as the roster or output schema.
     #[test]
     fn the_tool_list_fits_antigravitys_eager_budget() {
         const CAP_BYTES: usize = 56_000;
         let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
-        let total: usize = tools
-            .iter()
-            .map(|t| serde_json::to_string(t).unwrap().len())
-            .sum();
-        assert!(
-            total <= CAP_BYTES,
-            "the codeg-mcp tool list is {total} bytes, over {CAP_BYTES}"
-        );
+        let common = "ask,sessions,tasks,result,academic,browser,browser_eval,computer,computer_launch,computer_clipboard";
+        for groups in [
+            format!("{common},delegation,feedback,automations,taskboard"),
+            format!("{common},personal_agent,workspace_tasks"),
+        ] {
+            let features = CompanionFeatures::parse(Some(&groups));
+            let total: usize = tools
+                .iter()
+                .filter(|t| features.allows_tool(t["name"].as_str().unwrap()))
+                .map(|t| serde_json::to_string(t).unwrap().len())
+                .sum();
+            assert!(
+                total <= CAP_BYTES,
+                "{groups}: {total} bytes, over {CAP_BYTES}"
+            );
+        }
     }
 
     /// Every `enum` in the embedded tool schema must hold non-empty strings so

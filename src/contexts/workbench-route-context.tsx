@@ -40,9 +40,12 @@ export type WorkbenchRouteId =
 interface WorkbenchRouteContextValue {
   routeId: WorkbenchRouteId
   personalAgentAvailable: boolean
+  sharedAssistant?: boolean
   /** Convenience for the common branch — `routeId === "conversations"`. */
   isConversations: boolean
   setRoute: (id: WorkbenchRouteId) => void
+  /** Follow a resource that already belongs to this runtime. */
+  openRuntimeAssistant: () => void
   /** Sugar for returning to the conversation workspace. */
   openConversations: () => void
 }
@@ -112,6 +115,10 @@ export function lastHomeRoute(key = lastViewKey()): WorkbenchRouteId {
   }
 }
 
+export function lastBackendHomeRoute(backendKey: BackendKey): WorkbenchRouteId {
+  return lastHomeRoute(lastViewKey(backendKey))
+}
+
 function keepHomeRoute(id: WorkbenchRouteId, key: string) {
   if (!HOME_ROUTES.has(id)) return
   try {
@@ -124,28 +131,37 @@ function keepHomeRoute(id: WorkbenchRouteId, key: string) {
 export function WorkbenchRouteProvider({
   children,
   personalAgentAvailable = true,
+  onOpenAssistant,
 }: {
   children: ReactNode
   personalAgentAvailable?: boolean
+  onOpenAssistant?: () => void
 }) {
   const backend = useOptionalBackendClient()
   const { managed } = useWorkspaceRuntimeVisibility()
   const storageKey = lastViewKey(backend?.key)
-  const [requestedRoute, setRouteId] = useState(() => lastHomeRoute(storageKey))
+  const [requestedRoute, setRouteId] = useState(() =>
+    managed ? "conversations" : lastHomeRoute(storageKey)
+  )
   // Await the capability probe without overwriting the saved assistant view.
   const routeId =
     requestedRoute === "personalAgent" && !personalAgentAvailable
       ? "conversations"
       : requestedRoute
   useEffect(() => {
-    if (personalAgentAvailable) keepHomeRoute(routeId, storageKey)
-  }, [personalAgentAvailable, routeId, storageKey])
+    if (!managed && personalAgentAvailable) keepHomeRoute(routeId, storageKey)
+  }, [managed, personalAgentAvailable, routeId, storageKey])
 
+  const openRuntimeAssistant = useCallback(() => {
+    if (personalAgentAvailable) setRouteId("personalAgent")
+  }, [personalAgentAvailable])
   const setRoute = useCallback(
     (id: WorkbenchRouteId) => {
-      if (id !== "personalAgent" || personalAgentAvailable) setRouteId(id)
+      if (id !== "personalAgent") setRouteId(id)
+      else if (onOpenAssistant) onOpenAssistant()
+      else openRuntimeAssistant()
     },
-    [personalAgentAvailable]
+    [onOpenAssistant, openRuntimeAssistant]
   )
   const openConversations = useCallback(() => setRouteId("conversations"), [])
   // Told outside React too: the presence heartbeat reports the session in
@@ -160,11 +176,20 @@ export function WorkbenchRouteProvider({
     () => ({
       routeId,
       personalAgentAvailable,
+      sharedAssistant: !!onOpenAssistant,
       isConversations: routeId === "conversations",
       setRoute,
+      openRuntimeAssistant,
       openConversations,
     }),
-    [routeId, personalAgentAvailable, setRoute, openConversations]
+    [
+      routeId,
+      personalAgentAvailable,
+      onOpenAssistant,
+      setRoute,
+      openRuntimeAssistant,
+      openConversations,
+    ]
   )
 
   return (
@@ -188,15 +213,20 @@ export function WorkbenchRouteActionsProvider({
     () => navigate("conversations"),
     [navigate]
   )
+  const openRuntimeAssistant = useCallback(
+    () => navigate("personalAgent"),
+    [navigate]
+  )
   const value = useMemo(
     () => ({
       routeId,
       personalAgentAvailable: true,
       isConversations: routeId === "conversations",
       setRoute: navigate,
+      openRuntimeAssistant,
       openConversations,
     }),
-    [routeId, navigate, openConversations]
+    [routeId, navigate, openRuntimeAssistant, openConversations]
   )
   return (
     <WorkbenchRouteContext.Provider value={value}>

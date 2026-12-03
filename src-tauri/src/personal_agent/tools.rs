@@ -28,6 +28,9 @@ use crate::db::service::personal_agent_service as svc;
 use crate::db::service::personal_agent_service::ItemWrite;
 use crate::models::personal_agent::PersonalAgentChange;
 
+#[path = "workspace_tools.rs"]
+pub(super) mod workspace;
+
 /// The answer to one tool call: `text` for hosts that show only text,
 /// `data` for those that read the structure.
 #[derive(Debug, Clone, Serialize)]
@@ -162,6 +165,9 @@ pub(super) fn without_executors(mut data: Value) -> Value {
 
 /// Answer a call already known to come from the personal agent.
 async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> ToolOutcome {
+    if matches!(tool, workspace::LIST | workspace::DISPATCH | workspace::STATUS) {
+        return workspace::answer(engine, tool, args).await;
+    }
     let db = &engine.db;
     // Whose records the call reads and writes: the calling assistant's only.
     let bot = engine.bot().await;
