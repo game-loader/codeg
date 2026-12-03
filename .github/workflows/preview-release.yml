@@ -148,8 +148,8 @@ jobs:
             "$sidecar" --help | grep -F 'codeg-mcp --parent-connection-id'
             "src-tauri/binaries/codeg-cli-$BUILD_TARGET" --version | grep -F 'codeg-cli '
           else
-            lipo -verify_arch arm64 "$sidecar"
-            lipo -verify_arch arm64 "src-tauri/binaries/codeg-cli-$BUILD_TARGET"
+            lipo "$sidecar" -verify_arch arm64
+            lipo "src-tauri/binaries/codeg-cli-$BUILD_TARGET" -verify_arch arm64
           fi
           helper_app="src-tauri/binaries/codeg-computer-helper.app"
           test -s "$helper_app/Contents/MacOS/codeg-computer-helper"
