@@ -9,7 +9,8 @@ use codeg_lib::web::{
     WebServerState,
 };
 
-#[path = "codeg_server/assistant_peer.rs"]
+// Tauri treats each entry in src/bin as an executable when bundling the desktop app.
+#[path = "../server/assistant_peer.rs"]
 mod assistant_peer;
 
 fn main() -> ExitCode {
