@@ -436,7 +436,8 @@ export function createTabStore(
   >,
   storage: BackendStoreStorage,
   useAppWorkspaceStore: AppWorkspaceStore,
-  conversationRuntime: ConversationRuntimeStoreInstance
+  conversationRuntime: ConversationRuntimeStoreInstance,
+  { allowEmpty = false }: { allowEmpty?: boolean } = {}
 ) {
   const scope = createStoreScope()
   const { getFolderConversation, listOpenedTabs, saveOpenedTabs } =
@@ -1907,7 +1908,10 @@ export function createTabStore(
         if (useFolderTabsStore.getState().enabled && !next.some(isTabInScope)) {
           set({ rawTabs: next, activeTabId: null })
         } else if (next.length === 0) {
-          if (useAppWorkspaceStore.getState().folders.length === 0) {
+          if (
+            allowEmpty ||
+            useAppWorkspaceStore.getState().folders.length === 0
+          ) {
             set({ rawTabs: [], activeTabId: null })
           } else {
             const replacementTab = makeReplacementDraftTab(closingTab)
@@ -2039,7 +2043,7 @@ export function createTabStore(
         recomputeTabs()
         return
       }
-      if (useAppWorkspaceStore.getState().folders.length === 0) {
+      if (allowEmpty || useAppWorkspaceStore.getState().folders.length === 0) {
         const prevState = get()
         if (prevState.rawTabs.length === 0 && prevState.activeTabId == null) {
           return
@@ -3550,7 +3554,8 @@ export function createTabStore(
   }
 
   function runRecoveryOnce() {
-    if (recoveryRan || useFolderTabsStore.getState().enabled) return
+    if (allowEmpty || recoveryRan || useFolderTabsStore.getState().enabled)
+      return
     recoveryRan = true
     moveFocusPassively(() => useTabStore.getState().recoverActiveContext())
   }
@@ -3850,7 +3855,11 @@ export function createTabStore(
 
     // Never leave the workspace blank: synthesize a draft when empty.
     if (nextTabs.length === 0) {
-      if (folders.length === 0 || useFolderTabsStore.getState().enabled) {
+      if (
+        allowEmpty ||
+        folders.length === 0 ||
+        useFolderTabsStore.getState().enabled
+      ) {
         lastSavedPayload = diverged ? null : JSON.stringify([])
         useTabStore.setState({ rawTabs: [], activeTabId: null })
         recomputeTabs()

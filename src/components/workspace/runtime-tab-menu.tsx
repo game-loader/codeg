@@ -1,40 +1,27 @@
 "use client"
 
-import type { ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
-  ContextMenu,
-  ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuSub,
   ContextMenuSubContent,
   ContextMenuSubTrigger,
-  ContextMenuTrigger,
 } from "@/components/ui/context-menu"
-import type { useWorkspaceActions } from "@/contexts/workspace-context"
 import type { BackendRuntime } from "@/lib/backend/runtime"
 import type { WindowResourceRef } from "@/lib/backend/window-layout"
 import { leafIds } from "@/lib/tab-group-layout"
 import { groupOfTab } from "@/stores/tab-store"
 
-/** The original tab-menu actions, bound to the resource's retained runtime. */
-export function RuntimeTabMenu({
+/** Split and layout actions belong to the conversation's runtime. */
+export function RuntimeTabActions({
   runtime,
   resource,
-  workspace,
-  children,
 }: {
   runtime: BackendRuntime
   resource: WindowResourceRef
-  workspace: Pick<
-    ReturnType<typeof useWorkspaceActions>,
-    "closeFileTab" | "closeOtherFileTabs" | "closeAllFileTabs"
-  >
-  children: ReactNode
 }) {
   const t = useTranslations("Folder.tabs")
-  const tFiles = useTranslations("Folder.fileWorkspace")
   const store = runtime.stores.tabs
   const tabs = store((state) => state.tabs)
   const groupOf = store((state) => state.groupOf)
@@ -70,161 +57,103 @@ export function RuntimeTabMenu({
     act((state) =>
       action(state, groupOfTab(state.groupOf, state.groupLayout, resource.id))
     )
-  const fileAction = (action: () => void) => {
-    if (
-      isCurrent() &&
-      runtime
-        .getSnapshot()
-        ?.tabs.some(
-          (tab) => tab.ref.kind === "file" && tab.ref.id === resource.id
-        )
-    )
-      action()
-  }
-
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent>
-        {resource.kind === "file" ? (
-          <>
-            <ContextMenuItem
-              onSelect={() =>
-                fileAction(() => workspace.closeFileTab(resource.id))
-              }
-            >
-              {tFiles("close")}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onSelect={() =>
-                fileAction(() => workspace.closeOtherFileTabs(resource.id))
-              }
-            >
-              {tFiles("closeOthers")}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              onSelect={() => fileAction(workspace.closeAllFileTabs)}
-            >
-              {tFiles("closeAll")}
-            </ContextMenuItem>
-          </>
-        ) : (
-          <>
-            <ContextMenuItem
-              onSelect={() => act((s) => s.closeTab(resource.id))}
-            >
-              {t("close")}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onSelect={() => act((s) => s.closeOtherTabs(resource.id))}
-            >
-              {t("closeOthers")}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              onSelect={() =>
-                act((s) => s.splitTab(resource.id, "right", { move: false }))
-              }
-            >
-              {t("splitRight")}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onSelect={() =>
-                act((s) => s.splitTab(resource.id, "down", { move: false }))
-              }
-            >
-              {t("splitDown")}
-            </ContextMenuItem>
-            <ContextMenuItem
-              disabled={!canSplitMove}
-              onSelect={() =>
-                act((s) => s.splitTab(resource.id, "right", { move: true }))
-              }
-            >
-              {t("splitAndMoveRight")}
-            </ContextMenuItem>
-            <ContextMenuItem
-              disabled={!canSplitMove}
-              onSelect={() =>
-                act((s) => s.splitTab(resource.id, "down", { move: true }))
-              }
-            >
-              {t("splitAndMoveDown")}
-            </ContextMenuItem>
-            {leaves.length > 1 && (
-              <>
-                {canMove &&
-                  (moveTargets.length === 1 ? (
+    <>
+      <ContextMenuSeparator />
+      <ContextMenuItem
+        onSelect={() =>
+          act((s) => s.splitTab(resource.id, "right", { move: false }))
+        }
+      >
+        {t("splitRight")}
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={() =>
+          act((s) => s.splitTab(resource.id, "down", { move: false }))
+        }
+      >
+        {t("splitDown")}
+      </ContextMenuItem>
+      <ContextMenuItem
+        disabled={!canSplitMove}
+        onSelect={() =>
+          act((s) => s.splitTab(resource.id, "right", { move: true }))
+        }
+      >
+        {t("splitAndMoveRight")}
+      </ContextMenuItem>
+      <ContextMenuItem
+        disabled={!canSplitMove}
+        onSelect={() =>
+          act((s) => s.splitTab(resource.id, "down", { move: true }))
+        }
+      >
+        {t("splitAndMoveDown")}
+      </ContextMenuItem>
+      {leaves.length > 1 && (
+        <>
+          {canMove &&
+            (moveTargets.length === 1 ? (
+              <ContextMenuItem
+                onSelect={() =>
+                  act((s) =>
+                    s.moveTabToGroup(resource.id, moveTargets[0].groupId)
+                  )
+                }
+              >
+                {t("moveToOppositeGroup")}
+              </ContextMenuItem>
+            ) : (
+              <ContextMenuSub>
+                <ContextMenuSubTrigger>
+                  {t("moveToGroup")}
+                </ContextMenuSubTrigger>
+                <ContextMenuSubContent>
+                  {moveTargets.map((target) => (
                     <ContextMenuItem
+                      key={target.groupId}
                       onSelect={() =>
                         act((s) =>
-                          s.moveTabToGroup(resource.id, moveTargets[0].groupId)
+                          s.moveTabToGroup(resource.id, target.groupId)
                         )
                       }
                     >
-                      {t("moveToOppositeGroup")}
+                      <span className="shrink-0">
+                        {t("groupLabel", { index: target.index })}
+                      </span>
+                      {target.title && (
+                        <span className="max-w-40 truncate text-muted-foreground">
+                          {target.title}
+                        </span>
+                      )}
                     </ContextMenuItem>
-                  ) : (
-                    <ContextMenuSub>
-                      <ContextMenuSubTrigger>
-                        {t("moveToGroup")}
-                      </ContextMenuSubTrigger>
-                      <ContextMenuSubContent>
-                        {moveTargets.map((target) => (
-                          <ContextMenuItem
-                            key={target.groupId}
-                            onSelect={() =>
-                              act((s) =>
-                                s.moveTabToGroup(resource.id, target.groupId)
-                              )
-                            }
-                          >
-                            <span className="shrink-0">
-                              {t("groupLabel", { index: target.index })}
-                            </span>
-                            {target.title && (
-                              <span className="max-w-40 truncate text-muted-foreground">
-                                {target.title}
-                              </span>
-                            )}
-                          </ContextMenuItem>
-                        ))}
-                      </ContextMenuSubContent>
-                    </ContextMenuSub>
                   ))}
-                <ContextMenuItem
-                  onSelect={() =>
-                    actOnGroup((s, id) => s.toggleGroupOrientation(id))
-                  }
-                >
-                  {t("changeSplitterOrientation")}
-                </ContextMenuItem>
-                <ContextMenuItem
-                  onSelect={() => actOnGroup((s, id) => s.dissolveGroup(id))}
-                >
-                  {t("unsplit")}
-                </ContextMenuItem>
-                {moveTargets.length >= 2 && (
-                  <ContextMenuItem onSelect={() => act((s) => s.unsplitAll())}>
-                    {t("unsplitAll")}
-                  </ContextMenuItem>
-                )}
-              </>
-            )}
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              onSelect={() => actOnGroup((s, id) => s.toggleGroupTile(id))}
-            >
-              {tileByGroup[groupId] ? t("untileDisplay") : t("tileDisplay")}
+                </ContextMenuSubContent>
+              </ContextMenuSub>
+            ))}
+          <ContextMenuItem
+            onSelect={() => actOnGroup((s, id) => s.toggleGroupOrientation(id))}
+          >
+            {t("changeSplitterOrientation")}
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => actOnGroup((s, id) => s.dissolveGroup(id))}
+          >
+            {t("unsplit")}
+          </ContextMenuItem>
+          {moveTargets.length >= 2 && (
+            <ContextMenuItem onSelect={() => act((s) => s.unsplitAll())}>
+              {t("unsplitAll")}
             </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem onSelect={() => act((s) => s.closeAllTabs())}>
-              {t("closeAll")}
-            </ContextMenuItem>
-          </>
-        )}
-      </ContextMenuContent>
-    </ContextMenu>
+          )}
+        </>
+      )}
+      <ContextMenuSeparator />
+      <ContextMenuItem
+        onSelect={() => actOnGroup((s, id) => s.toggleGroupTile(id))}
+      >
+        {tileByGroup[groupId] ? t("untileDisplay") : t("tileDisplay")}
+      </ContextMenuItem>
+    </>
   )
 }

@@ -331,6 +331,11 @@ async function mount(syncTabs = false) {
     'section[data-project-key="github:owner/repo"]'
   )! as HTMLElement
 }
+function location(project: HTMLElement, path: string) {
+  return project.querySelector<HTMLElement>(
+    '[data-location-host="remote:1"][data-location-path="' + path + '"]'
+  )!
+}
 function row(project: HTMLElement, key: BackendKey, title: string) {
   return [...project.querySelectorAll<HTMLElement>("[data-session-key]")].find(
     (row) => row.dataset.sessionOwner === key && within(row).queryByText(title)
@@ -347,7 +352,7 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
-it("shows colliding root/worktree IDs directly in one project, opens their fixed owner, and requires a target for New Session", async () => {
+it("shows colliding root/worktree IDs directly in one project, opens their fixed owner, and starts sessions on the working copy clicked", async () => {
   const project = await mount()
   expect(document.querySelectorAll("section[data-project-key]")).toHaveLength(1)
   expect(within(project).queryByRole("button", { name: /History/ })).toBeNull()
@@ -355,9 +360,6 @@ it("shows colliding root/worktree IDs directly in one project, opens their fixed
     b = fixtures.runtimes.get("remote:2")!
   const draftA = vi.spyOn(a.stores.tabs.getState(), "openNewConversationTab")
   const draftB = vi.spyOn(b.stores.tabs.getState(), "openNewConversationTab")
-  expect(
-    within(project).getByRole("button", { name: "New Session" })
-  ).toBeDisabled()
   fireEvent.click(
     within(row(project, "remote:2", "remote:2 worktree")).getByText(
       "remote:2 worktree"
@@ -377,15 +379,11 @@ it("shows colliding root/worktree IDs directly in one project, opens their fixed
   expect(row(project, "remote:2", "remote:2 worktree")).not.toHaveTextContent(
     "/worktree"
   )
-  const select = within(project).getByRole("combobox", {
-    name: "Execution location",
-  })
-  const option = [...select.querySelectorAll("option")].find(
-    (option) =>
-      option.value.includes("remote:1") && option.value.includes("/repo")
-  )!
-  fireEvent.change(select, { target: { value: option.value } })
-  fireEvent.click(within(project).getByRole("button", { name: "New Session" }))
+  fireEvent.click(
+    within(location(project, "/repo")).getByRole("button", {
+      name: "New Session",
+    })
+  )
   expect(draftA).toHaveBeenCalledWith(1, "/repo")
   expect(draftB).not.toHaveBeenCalled()
   const draft = a.stores.tabs
@@ -404,71 +402,19 @@ it("shows colliding root/worktree IDs directly in one project, opens their fixed
   ).toEqual(draft)
 })
 
-it("keeps existing folderless chats and focused New Chat/search/navigation reachable", async () => {
+it("shows project sessions and starts a chat in the active copy", async () => {
   const project = await mount()
   const a = fixtures.runtimes.get("remote:1")!
-  const b = fixtures.runtimes.get("remote:2")!
   const draft = vi.spyOn(a.stores.tabs.getState(), "openNewConversationTab")
   const chatDraft = vi.spyOn(a.stores.tabs.getState(), "openChatModeTab")
-  const chats = document.querySelector(
-    '[data-history-section="chats"]'
-  )! as HTMLElement
-  const groupA = chats.querySelector(
-    '[data-chat-backend-key="remote:1"]'
-  )! as HTMLElement
-  const groupB = chats.querySelector(
-    '[data-chat-backend-key="remote:2"]'
-  )! as HTMLElement
-  const toggleB = within(groupB).getByRole("button", { name: "Machine 2" })
-  expect(
-    within(groupA).getByRole("button", { name: "Machine 1" })
-  ).toHaveAttribute("aria-expanded", "true")
-  expect(within(groupA).getByText("remote:1 chat")).toBeVisible()
-  expect(within(groupB).getByText("remote:2 chat")).toBeVisible()
-  expect(within(chats).queryByText(/^Machine [12] ·/)).toBeNull()
-  fireEvent.click(toggleB)
-  expect(toggleB).toHaveAttribute("aria-expanded", "false")
-  expect(within(groupB).queryByText("remote:2 chat")).toBeNull()
-  expect(within(groupA).getByText("remote:1 chat")).toBeVisible()
-  fireEvent.click(toggleB)
-  fireEvent.click(within(groupB).getByText("remote:2 chat"))
-  expect(b.stores.tabs.getState().tabs[0]).toMatchObject({
-    conversationId: 3,
-    folderId: 3,
-  })
-  expect(a.stores.tabs.getState().tabs).toHaveLength(0)
-  fireEvent.click(toggleB)
-  fireEvent.click(
-    screen.getByRole("button", {
-      name: messages.Folder.sidebar.locateActiveConversation,
-    })
-  )
-  expect(within(groupB).getByText("remote:2 chat")).toBeVisible()
-  fireEvent.click(toggleB)
-  fireEvent.click(
-    screen.getByRole("button", {
-      name: messages.Folder.sidebar.collapseAllGroups,
-    })
-  )
-  fireEvent.click(
-    screen.getByRole("button", {
-      name: messages.Folder.sidebar.expandAllGroups,
-    })
-  )
-  expect(within(chats).getByText("remote:2 chat")).toBeVisible()
-  fireEvent.click(within(chats).getByText("remote:1 chat"))
-  expect(a.stores.tabs.getState().tabs[0]).toMatchObject({
-    conversationId: 3,
-    folderId: 3,
-  })
-  expect(chatDraft).not.toHaveBeenCalled()
-  expect(draft).not.toHaveBeenCalled()
   const aside = document.querySelector("aside")!
+  expect(aside.querySelector('[data-history-section="chats"]')).toBeNull()
+  expect(within(aside).queryByText("remote:1 chat")).toBeNull()
+  fireEvent.click(within(location(project, "/repo")).getAllByRole("button")[0])
+  fireEvent.click(within(aside).getByRole("button", { name: "New chat" }))
+  expect(chatDraft).not.toHaveBeenCalled()
   const navigation = aside.querySelector("nav")!
-  fireEvent.click(within(aside).getByRole("button", { name: "New chat" }))
-  expect(chatDraft).toHaveBeenCalledOnce()
-  act(() => a.stores.workspace.getState().setActiveFolderId(1))
-  fireEvent.click(within(aside).getByRole("button", { name: "New chat" }))
+  fireEvent.click(within(navigation).getByText("Workspace tools"))
   expect(draft).toHaveBeenCalledWith(1, "/repo")
   expect(within(navigation).getByTitle("Machine 1 · /repo")).toBeVisible()
   fireEvent.click(
@@ -764,15 +710,8 @@ it.each([messages.MultiHost.files, messages.MultiHost.git])(
       "openNewConversationTab"
     )
     const newChat = vi.spyOn(a.stores.tabs.getState(), "openChatModeTab")
-    const select = within(project).getByRole("combobox", {
-      name: "Execution location",
-    })
-    const option = [...select.querySelectorAll("option")].find(
-      (o) => o.value.includes("remote:1") && o.value.includes("/worktree")
-    )!
-    fireEvent.change(select, { target: { value: option.value } })
     await userEvent.click(
-      within(project).getByRole("button", {
+      within(location(project, "/worktree")).getByRole("button", {
         name: messages.MultiHost.locationActions,
       })
     )
@@ -794,7 +733,9 @@ it.each([messages.MultiHost.files, messages.MultiHost.git])(
     expect(newDraft).not.toHaveBeenCalled()
     expect(newChat).not.toHaveBeenCalled()
     // Open an ordinary existing chat, then return to the unsent chat composer.
-    fireEvent.click(screen.getAllByText("remote:1 chat")[0])
+    act(() => {
+      a.stores.tabs.getState().openTab(3, 3, "codex", false, "Existing chat")
+    })
     expect(
       a.stores.tabs
         .getState()
@@ -823,16 +764,9 @@ it.each(["refolder", "remove"])(
       a.stores.tabs.getState().openChatModeTab()
     })
     const draft = a.stores.tabs.getState().tabs[0]
-    const select = within(project).getByRole("combobox", {
-      name: "Execution location",
-    })
-    const option = [...select.querySelectorAll("option")].find(
-      (o) => o.value.includes("remote:1") && o.value.includes("/worktree")
-    )!
-    fireEvent.change(select, { target: { value: option.value } })
     const openFiles = async () => {
       await userEvent.click(
-        within(project).getByRole("button", {
+        within(location(project, "/worktree")).getByRole("button", {
           name: messages.MultiHost.locationActions,
         })
       )
@@ -873,14 +807,6 @@ it.each(["refolder", "remove"])(
 
 it("runs file, Git and terminal actions at the explicitly selected machine and worktree", async () => {
   const project = await mount()
-  const select = within(project).getByRole("combobox", {
-    name: messages.MultiHost.executionLocation,
-  })
-  const option = [...select.querySelectorAll("option")].find(
-    (option) =>
-      option.value.includes("remote:1") && option.value.includes("/worktree")
-  )!
-  fireEvent.change(select, { target: { value: option.value } })
   fireEvent.click(
     within(row(project, "remote:2", "remote:2 root")).getByText("remote:2 root")
   )
@@ -889,7 +815,7 @@ it("runs file, Git and terminal actions at the explicitly selected machine and w
     [messages.MultiHost.git, "changes"],
   ]) {
     await userEvent.click(
-      within(project).getByRole("button", {
+      within(location(project, "/worktree")).getByRole("button", {
         name: messages.MultiHost.locationActions,
       })
     )
@@ -911,7 +837,7 @@ it("runs file, Git and terminal actions at the explicitly selected machine and w
     ).toBe(2)
   }
   await userEvent.click(
-    within(project).getByRole("button", {
+    within(location(project, "/worktree")).getByRole("button", {
       name: messages.MultiHost.locationActions,
     })
   )
@@ -968,4 +894,35 @@ it("keeps pinned completed history visible while filtering completed sessions, a
   )
   expect(within(project).getByText("remote:1 root")).toBeVisible()
   expect(a.stores.tabs.getState().tabs[0]).toMatchObject({ conversationId: 1 })
+})
+
+it("starts a side-by-side session on the chosen working copy and retains the original pane", async () => {
+  const project = await mount()
+  fireEvent.click(
+    within(row(project, "remote:2", "remote:2 root")).getByText("remote:2 root")
+  )
+  const original = screen.getByTestId("runtime-remote:2")
+  await userEvent.click(
+    within(location(project, "/worktree")).getByRole("button", {
+      name: messages.MultiHost.locationActions,
+    })
+  )
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: messages.MultiHost.newSessionBeside })
+  )
+  expect(
+    screen.getByRole("separator", { name: messages.MultiHost.split })
+  ).toHaveAttribute("aria-orientation", "vertical")
+  expect(original.closest("[data-runtime-generation]")).not.toHaveAttribute(
+    "inert"
+  )
+  expect(
+    fixtures.runtimes.get("remote:1")!.stores.tabs.getState().tabs
+  ).toEqual([
+    expect.objectContaining({
+      folderId: 2,
+      workingDir: "/worktree",
+      conversationId: null,
+    }),
+  ])
 })

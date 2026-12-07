@@ -3335,11 +3335,15 @@ export function createBackendApi(binding: BackendApiBinding) {
     targetDir: string,
     credentials?: GitCredentials | null
   ): Promise<void> {
-    return transport.call("clone_repository", {
-      url,
-      targetDir,
-      credentials: credentials ?? null,
-    })
+    return transport.call(
+      "clone_repository",
+      {
+        url,
+        targetDir,
+        credentials: credentials ?? null,
+      },
+      { timeoutMs: 600_000 }
+    )
   }
 
   async function getGitBranch(path: string): Promise<string | null> {

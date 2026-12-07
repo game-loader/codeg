@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { useSidebarContext } from "@/contexts/sidebar-context"
+import { useWindowProjects } from "@/components/workspace/project-start"
 import { useWorkspaceRuntimeVisibility } from "@/contexts/workspace-runtime-visibility-context"
 import { UNIFIED_SIDEBAR_TOGGLE_EVENT } from "@/lib/unified-sidebar-events"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
@@ -59,6 +60,7 @@ import { WorkspaceFolderDialog } from "@/components/layout/workspace-folder-dial
  * visible bar. Renders no visible chrome — only the dialogs.
  */
 export function WorkspaceChromeController() {
+  const windowProjects = useWindowProjects()
   const { managed } = useWorkspaceRuntimeVisibility()
   const backendStoreSelection = useBackendStoreSelection()
 
@@ -291,6 +293,11 @@ export function WorkspaceChromeController() {
         return
       }
       if (matchShortcutEvent(e, shortcuts.new_conversation)) {
+        if (windowProjects) {
+          e.preventDefault()
+          windowProjects.newSession()
+          return
+        }
         if (!activeFolder) return
         e.preventDefault()
         // Return to the conversation workspace if a route (e.g. Automations) was
@@ -473,6 +480,7 @@ export function WorkspaceChromeController() {
   }, [
     ownsEvent,
     managed,
+    windowProjects,
     activeFolder,
     handleOpenFolder,
     handleOpenSettings,

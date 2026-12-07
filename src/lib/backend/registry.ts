@@ -24,6 +24,11 @@ export type BackendTarget =
       connection: RemoteWorkspaceConnection
     }
 
+/** A first request can establish a connecting machine's availability. */
+export function canAccessHost(host: BackendDescriptor | undefined): boolean {
+  return host?.status === "connected" || host?.status === "connecting"
+}
+
 export interface BackendLifetime {
   readonly generation: number
   isCurrent(): boolean

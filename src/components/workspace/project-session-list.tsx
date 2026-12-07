@@ -27,7 +27,12 @@ import {
 
 export interface CatalogRowActions {
   onOpenFolder(key: BackendKey, folder: FolderDetail, generation: number): void
-  onNewSession?(key: BackendKey, folder: FolderDetail, generation: number): void
+  onNewSession?(
+    key: BackendKey,
+    folder: FolderDetail,
+    generation: number,
+    beside?: boolean
+  ): void
   onOpenConversation?(
     key: BackendKey,
     folder: FolderDetail | null,

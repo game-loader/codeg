@@ -4,9 +4,8 @@ import { useTranslations } from "next-intl"
 import {
   ChevronDown,
   ChevronRight,
-  Folder,
   FolderOpen,
-  GitBranchPlus,
+  Github,
   Monitor,
   Plus,
   RefreshCw,
@@ -21,7 +20,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
-import type { BackendDescriptor } from "@/lib/backend/registry"
+import { canAccessHost, type BackendDescriptor } from "@/lib/backend/registry"
 import type { BackendKey } from "@/lib/backend/types"
 import type {
   DbConversationSummary,
@@ -47,12 +46,12 @@ import {
 } from "./unified-sidebar-controls"
 import {
   DEFAULT_HISTORY_OPTIONS,
-  ownedSession,
   projectHistory,
   pruneOwnedTagFilter,
   sortOwnedSessions,
   type HostTagCatalog,
   type HistoryOptions,
+  type OwnedProjectSession,
   type OwnedTagFilter,
 } from "@/lib/backend/project-history"
 import { projectCatalog } from "@/lib/backend/project-catalog"
@@ -99,9 +98,8 @@ export interface MultiHostSidebarProps extends CatalogRowActions {
   onAddRepository(key: BackendKey, generation: number): void
   /** Adds a project without a machine row to start from; the dialog picks one. */
   onAddProject?(): void
-  /** Clones a Git repository as a new project; the dialog picks the machine
-   *  and the directory. With it, "Add project" becomes a menu of both. */
-  onCloneProject?(): void
+  /** A machine or a known GitHub project may supply the starting values. */
+  onCloneProject?(host?: BackendDescriptor, url?: string): void
   onRefresh(key: BackendKey, generation: number): void
   onManageConnections(): void
   renderNavigation?(items: SidebarNavItemVisibility): ReactNode
@@ -163,8 +161,7 @@ export function MultiHostSidebar({
   )
   const [navItems, setNavItems] = useState<SidebarNavItemVisibility>({})
   const [showRecent, setShowRecent] = useState(true)
-  const [collapsedSections, setCollapsedSections] = useState<string[]>([])
-  const [collapsedChatHosts, setCollapsedChatHosts] = useState<string[]>([])
+  const [recentCollapsed, setRecentCollapsed] = useState(false)
   const [sectionOrder, setSectionOrder] = useState<SidebarSectionOrder>(
     DEFAULT_SECTION_ORDER
   )
@@ -205,30 +202,14 @@ export function MultiHostSidebar({
     renderSession,
     onLocationTool,
   }
-  const chats = sortOwnedSessions(
-    hosts.flatMap((host) => {
-      const catalog = catalogs.get(host.key)
-      if (
-        catalog?.generation !== undefined &&
-        catalog.generation !== host.generation
-      )
-        return []
-      return (catalog?.conversations ?? [])
-        .filter((c) => c.kind === "chat" && c.parent_id == null)
-        .map((c) => ownedSession(host.key, host.generation, null, null, c))
-    }),
-    historyOptions
-  )
+  const projects = projectCatalog(hosts, catalogs)
   const recent = sortOwnedSessions(
-    [
-      ...projectCatalog(hosts, catalogs).flatMap((project) =>
-        projectHistory(project.setups, catalogs, historyOptions)
-      ),
-      ...chats,
-    ],
+    projects.flatMap((project) =>
+      projectHistory(project.setups, catalogs, historyOptions)
+    ),
     historyOptions
   ).slice(0, 10)
-  const renderHistory = (sessions: typeof chats) =>
+  const renderHistory = (sessions: OwnedProjectSession[]) =>
     sessions.map((session) => (
       <div key={session.key}>
         {renderSession?.(session) ?? (
@@ -249,71 +230,74 @@ export function MultiHostSidebar({
         )}
       </div>
     ))
+  const allCollapsed =
+    (!showRecent || recent.length === 0 || recentCollapsed) &&
+    (preferences.mode === "machines"
+      ? hosts.every((h) => collapsed.includes(h.key))
+      : projects.every((p) => preferences.collapsedProjects.includes(p.key)))
   return (
-    <aside className="flex h-full w-64 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
-      <div className="flex h-10 shrink-0 items-center justify-between border-b px-3">
-        <div className="flex gap-1" role="group" aria-label={t("catalogView")}>
+    <aside className="flex h-full w-72 max-w-[85vw] shrink-0 flex-col overflow-y-auto border-r bg-sidebar text-sidebar-foreground max-sm:absolute max-sm:inset-y-0 max-sm:left-0 max-sm:z-50 max-sm:shadow-xl">
+      <div className="flex shrink-0 items-center gap-2 px-3 pb-2 pt-3">
+        <div
+          className="grid flex-1 grid-cols-2 rounded-lg bg-muted p-0.5"
+          role="group"
+          aria-label={t("catalogView")}
+        >
           {(["projects", "machines"] as const).map((mode) => (
-            <Button
+            <button
               key={mode}
-              variant={preferences.mode === mode ? "secondary" : "ghost"}
-              size="sm"
-              className="h-7 px-2 text-xs"
+              type="button"
               aria-pressed={preferences.mode === mode}
+              className={cn(
+                "rounded-md px-2 py-1 text-[13px] font-medium",
+                preferences.mode === mode
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
               onClick={() => setPreferences((value) => ({ ...value, mode }))}
             >
               {t(mode)}
-            </Button>
+            </button>
           ))}
         </div>
-        <div className="flex items-center">
-          {onAddProject && onCloneProject ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-7"
-                  aria-label={t("addProject")}
-                  title={t("addProject")}
-                >
-                  <Plus className="size-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={onAddProject}>
-                  <FolderOpen className="size-4" />
-                  {t("openProjectFolder")}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={onCloneProject}>
-                  <GitBranchPlus className="size-4" />
-                  {t("cloneProject")}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : onAddProject ? (
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7"
+          aria-label={t("manageConnections")}
+          title={t("manageConnections")}
+          onClick={onManageConnections}
+        >
+          <Settings2 className="size-4" />
+        </Button>
+      </div>
+      {(onCloneProject || onAddProject) && (
+        <div className="flex shrink-0 items-center gap-1 px-3 pb-2.5">
+          {onCloneProject && (
             <Button
-              size="icon"
-              variant="ghost"
-              className="size-7"
+              size="sm"
+              className="min-w-0 flex-1 gap-1.5 px-2 text-[13px]"
+              onClick={() => onCloneProject()}
+            >
+              <Github className="size-4" />
+              {t("cloneProject")}
+            </Button>
+          )}
+          {onAddProject && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="min-w-0 gap-1 px-2 text-[13px]"
               aria-label={t("addProject")}
-              title={t("addProject")}
+              title={t("openProjectFolder")}
               onClick={onAddProject}
             >
-              <Plus className="size-4" />
+              <FolderOpen className="size-4" />
+              {t("openFolder")}
             </Button>
-          ) : null}
-          <Button
-            size="icon"
-            variant="ghost"
-            className="size-7"
-            aria-label={t("manageConnections")}
-            onClick={onManageConnections}
-          >
-            <Settings2 className="size-4" />
-          </Button>
+          )}
         </div>
-      </div>
+      )}
       {renderNavigation?.(navItems)}
       <UnifiedHistoryControls
         options={options}
@@ -343,16 +327,12 @@ export function MultiHostSidebar({
           saveShowRecent(value)
         }}
         onCollapse={() => {
-          const projects = projectCatalog(hosts, catalogs)
-          const collapse =
-            preferences.collapsedProjects.length < projects.length ||
-            collapsedSections.length < 2
+          const collapse = !allCollapsed
           setPreferences((value) => ({
             ...value,
             collapsedProjects: collapse ? projects.map((p) => p.key) : [],
           }))
-          setCollapsedSections(collapse ? ["chats", "recent"] : [])
-          if (!collapse) setCollapsedChatHosts([])
+          setRecentCollapsed(collapse)
           if (preferences.mode === "machines")
             for (const host of hosts)
               if (collapsed.includes(host.key) !== collapse)
@@ -364,14 +344,7 @@ export function MultiHostSidebar({
           setSectionOrder(next)
           saveSectionOrder(next)
         }}
-        allCollapsed={
-          collapsedSections.length === 2 &&
-          (preferences.mode === "machines"
-            ? hosts.every((h) => collapsed.includes(h.key))
-            : projectCatalog(hosts, catalogs).every((p) =>
-                preferences.collapsedProjects.includes(p.key)
-              ))
-        }
+        allCollapsed={allCollapsed}
         onLocate={() => {
           // Locating must reveal the selected conversation even when filtered.
           setRawTagFilter(null)
@@ -380,8 +353,7 @@ export function MultiHostSidebar({
             mode: "projects",
             collapsedProjects: [],
           }))
-          setCollapsedSections([])
-          setCollapsedChatHosts([])
+          setRecentCollapsed(false)
           requestAnimationFrame(() =>
             document
               .querySelector(
@@ -397,7 +369,7 @@ export function MultiHostSidebar({
         selection={tagFilter}
         onChange={setRawTagFilter}
       />
-      <div className="min-h-0 flex-1 overflow-y-auto p-2 flex flex-col">
+      <div className="flex flex-col px-3 pb-3">
         {(onAssistantsHost || assistantControls) && (
           <div style={{ order: sectionOrder.indexOf("assistants") }}>
             {assistantControls}
@@ -412,6 +384,8 @@ export function MultiHostSidebar({
             <MultiHostProjects
               hosts={hosts}
               catalogs={catalogs}
+              focusedHost={focusedHost}
+              onCloneProject={onCloneProject}
               options={historyOptions}
               collapsed={preferences.collapsedProjects}
               onToggle={(key) =>
@@ -426,70 +400,6 @@ export function MultiHostSidebar({
             />
           )}
         </div>
-        {chats.length > 0 && (
-          <section
-            style={{ order: sectionOrder.indexOf("chats") }}
-            data-history-section="chats"
-          >
-            <button
-              type="button"
-              className="py-2 text-sm font-medium"
-              aria-expanded={!collapsedSections.includes("chats")}
-              onClick={() =>
-                setCollapsedSections((value) =>
-                  value.includes("chats")
-                    ? value.filter((v) => v !== "chats")
-                    : [...value, "chats"]
-                )
-              }
-            >
-              {t("folderlessChats")}
-            </button>
-            {!collapsedSections.includes("chats") &&
-              hosts.map((host) => {
-                const sessions = chats.filter(
-                  (session) => session.backendKey === host.key
-                )
-                if (sessions.length === 0) return null
-                const groupKey = JSON.stringify([host.key, host.generation])
-                const expanded = !collapsedChatHosts.includes(groupKey)
-                return (
-                  <div
-                    key={groupKey}
-                    data-chat-backend-key={host.key}
-                    data-runtime-generation={host.generation}
-                  >
-                    <button
-                      type="button"
-                      className="flex w-full items-center gap-1.5 rounded-md py-1.5 text-left text-sm hover:bg-sidebar-accent"
-                      aria-expanded={expanded}
-                      title={host.name}
-                      onClick={() =>
-                        setCollapsedChatHosts((value) =>
-                          expanded
-                            ? [...value, groupKey]
-                            : value.filter((key) => key !== groupKey)
-                        )
-                      }
-                    >
-                      {expanded ? (
-                        <ChevronDown className="size-3 shrink-0" />
-                      ) : (
-                        <ChevronRight className="size-3 shrink-0" />
-                      )}
-                      <Folder className="size-3.5 shrink-0" />
-                      <span className="truncate">{host.name}</span>
-                    </button>
-                    {expanded && (
-                      <div className="ml-3 border-l pl-2">
-                        {renderHistory(sessions)}
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-          </section>
-        )}
         {showRecent && recent.length > 0 && (
           <section
             style={{ order: sectionOrder.indexOf("recent") }}
@@ -498,18 +408,12 @@ export function MultiHostSidebar({
             <button
               type="button"
               className="py-2 text-sm font-medium"
-              aria-expanded={!collapsedSections.includes("recent")}
-              onClick={() =>
-                setCollapsedSections((value) =>
-                  value.includes("recent")
-                    ? value.filter((v) => v !== "recent")
-                    : [...value, "recent"]
-                )
-              }
+              aria-expanded={!recentCollapsed}
+              onClick={() => setRecentCollapsed((value) => !value)}
             >
               {t("recentSessions")}
             </button>
-            {!collapsedSections.includes("recent") && renderHistory(recent)}
+            {!recentCollapsed && renderHistory(recent)}
           </section>
         )}
         {/* Machine groups belong to the Machines view only; Projects mode
@@ -572,15 +476,46 @@ export function MultiHostSidebar({
                       {host.name}
                     </span>
                   </button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="size-6"
-                    aria-label={t("addRepository")}
-                    onClick={() => onAddRepository(host.key, host.generation)}
-                  >
-                    <Plus className="size-3.5" />
-                  </Button>
+                  {onCloneProject ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="size-7"
+                          disabled={!canAccessHost(host)}
+                          aria-label={t("addRepository")}
+                          title={t("addRepository")}
+                        >
+                          <Plus className="size-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent>
+                        <DropdownMenuItem onSelect={() => onCloneProject(host)}>
+                          <Github />
+                          {t("cloneProject")}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            onAddRepository(host.key, host.generation)
+                          }
+                        >
+                          <FolderOpen />
+                          {t("openProjectFolder")}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-7"
+                      aria-label={t("addRepository")}
+                      onClick={() => onAddRepository(host.key, host.generation)}
+                    >
+                      <Plus className="size-4" />
+                    </Button>
+                  )}
                   <Button
                     size="icon"
                     variant="ghost"

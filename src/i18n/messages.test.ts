@@ -52,6 +52,7 @@ describe("i18n locale key parity vs en.json", () => {
         !(
           locale !== "zh-CN" &&
           (k.startsWith("MultiHost.") ||
+            k.startsWith("Folder.cloneDialog.") ||
             k.startsWith("Folder.pdfPreview.") ||
             k.startsWith("BarkNotificationSettings.") ||
             k.startsWith("Folder.videoPreview.") ||
@@ -230,5 +231,14 @@ describe("Arabic keeps a task id one left-to-right token", () => {
     ["Folder.chat.delegation.cancelTask", { task: "#14be49e7" }, "#14be49e7"],
   ] as const)("%s", (key, values, id) => {
     expect(t(key as never, values as never)).toContain(`\u2066${id}\u2069`)
+  })
+})
+
+it("keeps localized clone labels and fills in new clone messages from English", async () => {
+  expect((await getMessagesForLocale("de")).Folder).toMatchObject({
+    cloneDialog: {
+      title: de.Folder.cloneDialog.title,
+      openClone: en.Folder.cloneDialog.openClone,
+    },
   })
 })

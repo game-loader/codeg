@@ -3,6 +3,12 @@
 import { useEffect, useRef, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { File, Maximize2, Minimize2, SquarePen, X } from "lucide-react"
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
 import { STRIP_ICON_BTN } from "@/components/tabs/strip-icon-button"
 import { cn, handleMiddleClickClose } from "@/lib/utils"
@@ -27,27 +33,30 @@ export interface WindowResourceTab {
 export function MultiHostTabs({
   tabs,
   selected,
+  generationOf,
   onSelect,
   onClose,
   onPin,
   onNewConversation,
-  renderTabMenu,
+  renderTabActions,
   onTabAddMenuHost,
   paneMaximized,
   onToggleMaximized,
 }: {
   tabs: readonly WindowResourceTab[]
   selected: WindowResourceRef | null
+  generationOf?(key: WindowResourceRef["backendKey"]): number | undefined
   onSelect(ref: WindowResourceRef): void
   onClose(ref: WindowResourceRef): void
   onPin?(ref: WindowResourceRef): void
   onNewConversation?(): void
-  renderTabMenu?(ref: WindowResourceRef, trigger: ReactNode): ReactNode
+  renderTabActions?(ref: WindowResourceRef): ReactNode
   onTabAddMenuHost?(host: HTMLDivElement | null): void
   paneMaximized?: boolean
   onToggleMaximized?(): void
 }) {
   const t = useTranslations("MultiHost")
+  const menu = useTranslations("Folder.tabs")
   const tTabs = useTranslations("Folder.conversationCard")
   const tSidebar = useTranslations("Folder.sidebar")
   const stripRef = useRef<HTMLDivElement>(null)
@@ -61,24 +70,16 @@ export function MultiHostTabs({
   }, [selectedKey])
 
   return (
-    <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg">
+    <div className="flex h-12 min-w-0 shrink-0 items-stretch border-b bg-sidebar">
       <div
         ref={stripRef}
-        className="flex h-full min-w-0 flex-1 items-stretch gap-0 overflow-hidden pl-2 pt-1.5"
+        className="flex min-w-0 items-stretch overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
         role="tablist"
         aria-label={t("title")}
       >
         {tabs.map((tab, index) => {
           const key = windowResourceKey(tab.ref)
           const active = key === selectedKey
-          const adjacentActive =
-            activeIndex < 0
-              ? undefined
-              : index === activeIndex - 1
-                ? "before"
-                : index === activeIndex + 1
-                  ? "after"
-                  : undefined
           const trigger = (
             <div
               role="tab"
@@ -116,10 +117,10 @@ export function MultiHostTabs({
                 }
               }}
               className={cn(
-                "browser-tab-content group/tab relative flex h-full w-full min-w-0 cursor-pointer select-none items-center gap-1.5 overflow-hidden rounded-t-lg px-2 pb-1.5 text-xs transition-colors",
+                "group/tab relative flex h-full min-w-0 w-full cursor-pointer select-none items-center gap-2 border-r px-3 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 active
-                  ? "bg-background ws-transparent-bg text-foreground"
-                  : "isolate browser-tab-hover text-muted-foreground hover:text-foreground ws-strip-line"
+                  ? "bg-background text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary"
+                  : "text-muted-foreground hover:bg-sidebar-accent"
               )}
             >
               {tab.ref.kind === "conversation" ? (
@@ -137,27 +138,28 @@ export function MultiHostTabs({
               ) : (
                 <File className="size-3.5 shrink-0" />
               )}
-              <span
-                className={cn(
-                  "browser-tab-label min-w-0 flex-1 overflow-hidden whitespace-nowrap",
-                  tab.ref.kind === "conversation" &&
-                    tab.isPinned === false &&
-                    "[font-style:oblique]"
-                )}
-              >
-                {tab.title}
-                <span className="ml-1.5 rounded bg-muted-foreground/10 px-1 text-[10px] text-muted-foreground">
+              <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                <span
+                  className={cn(
+                    "truncate",
+                    active && "font-medium",
+                    tab.isPinned === false && "italic"
+                  )}
+                >
+                  {tab.title}
+                </span>
+                <span className="truncate text-muted-foreground">
                   {tab.machineName}
                 </span>
               </span>
               {tab.dirty && (
-                <span className="size-1.5 shrink-0 rounded-full bg-primary mr-5" />
+                <span className="size-1.5 shrink-0 rounded-full bg-primary" />
               )}
               <button
                 type="button"
                 aria-label={`${t("close")} · ${tab.title}`}
                 className={cn(
-                  "absolute bottom-1.5 right-2 top-0 my-auto flex size-4 items-center justify-center rounded-md hover:bg-foreground/10 focus-visible:opacity-100 focus-visible:pointer-events-auto",
+                  "flex size-5 shrink-0 items-center justify-center rounded-md hover:bg-foreground/10 focus-visible:opacity-100 focus-visible:pointer-events-auto",
                   active
                     ? "opacity-100"
                     : "opacity-0 pointer-events-none group-hover/tab:opacity-100 group-hover/tab:pointer-events-auto"
@@ -173,58 +175,76 @@ export function MultiHostTabs({
           )
           return (
             <div
-              key={key}
+              key={JSON.stringify([key, generationOf?.(tab.ref.backendKey)])}
               data-tab-item
               data-tab-id={key}
               data-active={active ? "true" : undefined}
-              data-adjacent-active={adjacentActive}
-              className="browser-tab-item min-w-0 grow-0 shrink basis-48 data-[active=true]:z-10"
+              className="w-44 min-w-32 shrink"
             >
-              <span aria-hidden className="browser-tab-seat" />
-              {renderTabMenu ? renderTabMenu(tab.ref, trigger) : trigger}
+              <ContextMenu>
+                <ContextMenuTrigger asChild>{trigger}</ContextMenuTrigger>
+                <ContextMenuContent>
+                  <ContextMenuItem onSelect={() => onClose(tab.ref)}>
+                    {menu("close")}
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    disabled={tabs.length < 2}
+                    onSelect={() => {
+                      for (const other of tabs)
+                        if (windowResourceKey(other.ref) !== key)
+                          onClose(other.ref)
+                      // Closing the active conversation can switch its pane.
+                      onSelect(tab.ref)
+                    }}
+                  >
+                    {menu("closeOthers")}
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    onSelect={() => {
+                      for (const other of tabs) onClose(other.ref)
+                    }}
+                  >
+                    {menu("closeAll")}
+                  </ContextMenuItem>
+                  {renderTabActions?.(tab.ref)}
+                </ContextMenuContent>
+              </ContextMenu>
             </div>
           )
         })}
-        <div
-          data-adjacent-active={
-            activeIndex >= 0 && activeIndex === tabs.length - 1
-              ? "after"
-              : undefined
-          }
-          className="tab-strip-tail relative flex h-full flex-1 items-stretch ws-strip-line"
+      </div>
+      <div className="flex min-w-fit flex-1 items-center">
+        <button
+          type="button"
+          disabled={!onNewConversation}
+          onClick={() => onNewConversation?.()}
+          className={cn(STRIP_ICON_BTN, "ml-1.5 mr-0.5 disabled:opacity-50")}
+          aria-label={tTabs("newConversation")}
+          title={tTabs("newConversation")}
         >
+          <SquarePen className="size-3.5" />
+        </button>
+        <div ref={onTabAddMenuHost} className="flex items-stretch" />
+        <div data-tauri-drag-region className="h-full min-w-10 flex-1" />
+        {onToggleMaximized && (
           <button
             type="button"
-            disabled={!onNewConversation}
-            onClick={() => onNewConversation?.()}
-            className={cn(STRIP_ICON_BTN, "ml-1.5 mr-0.5 disabled:opacity-50")}
-            aria-label={tTabs("newConversation")}
-            title={tTabs("newConversation")}
+            onClick={onToggleMaximized}
+            className={cn(
+              STRIP_ICON_BTN,
+              "mr-1.5",
+              paneMaximized && "text-primary"
+            )}
+            aria-label={tTabs(paneMaximized ? "restore" : "maximize")}
+            title={tTabs(paneMaximized ? "restore" : "maximize")}
           >
-            <SquarePen className="size-3.5" />
+            {paneMaximized ? (
+              <Minimize2 className="size-3.5" />
+            ) : (
+              <Maximize2 className="size-3.5" />
+            )}
           </button>
-          <div ref={onTabAddMenuHost} className="flex items-stretch" />
-          <div data-tauri-drag-region className="h-full min-w-10 flex-1" />
-          {onToggleMaximized && (
-            <button
-              type="button"
-              onClick={onToggleMaximized}
-              className={cn(
-                STRIP_ICON_BTN,
-                "mr-1.5",
-                paneMaximized && "text-primary"
-              )}
-              aria-label={tTabs(paneMaximized ? "restore" : "maximize")}
-              title={tTabs(paneMaximized ? "restore" : "maximize")}
-            >
-              {paneMaximized ? (
-                <Minimize2 className="size-3.5" />
-              ) : (
-                <Maximize2 className="size-3.5" />
-              )}
-            </button>
-          )}
-        </div>
+        )}
       </div>
     </div>
   )

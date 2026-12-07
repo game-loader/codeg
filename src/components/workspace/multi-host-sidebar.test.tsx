@@ -156,7 +156,7 @@ async function openTagFilter() {
 }
 
 describe("outer sidebar tag filtering", () => {
-  it("keeps equal tag IDs owner-qualified across project, machine, chat and recent histories", async () => {
+  it("keeps equal tag IDs owner-qualified across project, machine and recent histories", async () => {
     const props = tagProps()
     render(<MultiHostSidebar {...props} />)
     const { user, panel } = await openTagFilter()
@@ -165,21 +165,14 @@ describe("outer sidebar tag filtering", () => {
     expect(
       within(panel).getByRole("button", { name: "filter.clear" })
     ).toBeDisabled()
-    await user.click(within(panel).getByRole("option", { name: "tag1 3" }))
+    await user.click(within(panel).getByRole("option", { name: "tag1 2" }))
     expect(screen.queryByText("B root both")).toBeNull()
     expect(screen.queryByText("A untagged")).toBeNull()
     expect(screen.queryByText("A worktree second")).toBeNull()
     expect(screen.getByRole("status", { name: "active" })).toHaveTextContent(
       "Machine A"
     )
-    const chats = document.querySelector('[data-history-section="chats"]')!
-    expect(
-      chats.querySelector('[data-chat-backend-key="remote:1"]')
-    ).toHaveTextContent("A chat first")
-    expect(chats.querySelector('[data-chat-backend-key="remote:2"]')).toBeNull()
-    expect(
-      chats.querySelector('[data-chat-backend-key="remote:1"]')
-    ).toHaveAttribute("data-runtime-generation", "1")
+    expect(document.querySelector('[data-history-section="chats"]')).toBeNull()
     const recent = document.querySelector('[data-history-section="recent"]')!
     expect(recent).toHaveTextContent("A root both")
     expect(recent).not.toHaveTextContent("B root both")
@@ -218,15 +211,15 @@ describe("outer sidebar tag filtering", () => {
     expect(screen.getByTestId("history-remote:2-1")).toHaveTextContent(
       "B root both"
     )
-    expect(screen.getAllByText("A chat first").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("B chat first").length).toBeGreaterThan(0)
+    expect(screen.queryByText("A chat first")).toBeNull()
+    expect(screen.queryByText("B chat first")).toBeNull()
   })
 
   it("retains an explicit machine across focus changes and clears IDs when choosing another machine", async () => {
     const props = tagProps()
     const view = render(<MultiHostSidebar {...props} />)
     const { user, panel } = await openTagFilter()
-    await user.click(within(panel).getByRole("option", { name: "tag1 3" }))
+    await user.click(within(panel).getByRole("option", { name: "tag1 2" }))
     view.rerender(<MultiHostSidebar {...props} focusedHost="remote:2" />)
     expect(
       within(panel).getByRole("combobox", { name: "machines" })
@@ -242,7 +235,7 @@ describe("outer sidebar tag filtering", () => {
     expect(
       screen.getByRole("button", { name: "filter.button" })
     ).toHaveAttribute("aria-pressed", "false")
-    await user.click(within(panel).getByRole("option", { name: "tag1 3" }))
+    await user.click(within(panel).getByRole("option", { name: "tag1 2" }))
     expect(screen.queryByText("A root both")).toBeNull()
     expect(screen.getByRole("status", { name: "active" })).toHaveTextContent(
       "Machine B"
@@ -266,11 +259,11 @@ describe("outer sidebar tag filtering", () => {
       within(panel).getByRole("radio", { name: "filter.matchAll" })
     ).toBeDisabled()
     expect(
-      within(panel).getByRole("option", { name: "tag1 3" })
+      within(panel).getByRole("option", { name: "tag1 2" })
     ).toHaveAttribute("aria-disabled", "true")
     const hydrated = new Map(catalogs).set("remote:1", a)
     view.rerender(<MultiHostSidebar {...props} catalogs={hydrated} />)
-    await user.click(within(panel).getByRole("option", { name: "tag1 3" }))
+    await user.click(within(panel).getByRole("option", { name: "tag1 2" }))
     await user.click(within(panel).getByRole("option", { name: "tag2 2" }))
     await user.click(
       within(panel).getByRole("radio", { name: "filter.matchAll" })
@@ -297,7 +290,7 @@ describe("outer sidebar tag filtering", () => {
     const props = tagProps()
     const view = render(<MultiHostSidebar {...props} />)
     const { user, panel } = await openTagFilter()
-    await user.click(within(panel).getByRole("option", { name: "tag1 3" }))
+    await user.click(within(panel).getByRole("option", { name: "tag1 2" }))
     const deleted = new Map(props.catalogs).set("remote:1", {
       ...props.catalogs.get("remote:1")!,
       tags: [],
@@ -519,11 +512,13 @@ it("offers opening a folder or cloning from Git when the header can clone", asyn
     />
   )
   const user = userEvent.setup({ pointerEventsCheck: 0 })
-  await user.click(screen.getByRole("button", { name: "addProject" }))
-  await user.click(screen.getByRole("menuitem", { name: "cloneProject" }))
+  await user.click(screen.getByRole("button", { name: "cloneProject" }))
   expect(onCloneProject).toHaveBeenCalledOnce()
   expect(onAddProject).not.toHaveBeenCalled()
   await user.click(screen.getByRole("button", { name: "addProject" }))
-  await user.click(screen.getByRole("menuitem", { name: "openProjectFolder" }))
   expect(onAddProject).toHaveBeenCalledOnce()
+  await user.click(screen.getByRole("button", { name: "machines" }))
+  await user.click(screen.getAllByRole("button", { name: "addRepository" })[1])
+  await user.click(screen.getByRole("menuitem", { name: "cloneProject" }))
+  expect(onCloneProject).toHaveBeenLastCalledWith(hosts[1])
 })

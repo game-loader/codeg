@@ -1,11 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useState, useSyncExternalStore } from "react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -150,7 +143,9 @@ function setup(local = false) {
       activeTabId: "conversation-1",
       tabsHydrated: true,
       switchTab: vi.fn(),
-      closeTab: vi.fn(),
+    })
+    runtime.stores.tabs.setState({
+      rawTabs: runtime.stores.tabs.getState().tabs,
     })
     fixtures.set(key, {
       files: [
@@ -352,9 +347,7 @@ function Controls({
           owner(ref)?.select(ref)
         }}
         onClose={(ref) => owner(ref)?.close(ref)}
-        renderTabMenu={(ref, trigger) =>
-          owner(ref)?.renderTabMenu?.(ref, trigger) ?? trigger
-        }
+        renderTabActions={(ref) => owner(ref)?.renderTabActions?.(ref)}
         onTabAddMenuHost={focusedView?.setTabAddMenuHost}
       />
       {view(a, focused === a.client.key, focused === a.client.key)}
@@ -629,7 +622,7 @@ describe("unified controls with real runtime owners", () => {
     )
   })
 
-  it("preserves conversation close-others group scope and closes all only on A", async () => {
+  it("closes the other window tabs across both owners and groups, including file tabs", async () => {
     const registry = setup()
     const a = registry.get("remote:1")!,
       b = registry.get("remote:2")!
@@ -659,47 +652,52 @@ describe("unified controls with real runtime owners", () => {
         "other-group": "conversation-3",
       },
     })
-    const othersA = vi.spyOn(a.stores.tabs.getState(), "closeOtherTabs")
-    const allA = vi.spyOn(a.stores.tabs.getState(), "closeAllTabs")
-    const allB = vi.spyOn(b.stores.tabs.getState(), "closeAllTabs")
     render(<Controls a={a} b={b} />)
     await conversationMenu("remote:1", "Close Others")
-    expect(othersA).toHaveBeenCalledWith("conversation-1")
     expect(a.stores.tabs.getState().tabs.map((tab) => tab.id)).toEqual([
       "conversation-1",
-      "conversation-3",
     ])
-    expect(b.stores.tabs.getState().tabs).toHaveLength(2)
+    expect(b.stores.tabs.getState().tabs).toHaveLength(0)
+    for (const key of ["remote:1", "remote:2"] as const) {
+      expect(fixtures.get(key)!.actions.closeFileTab).toHaveBeenCalledWith(
+        "file:/same/a.ts"
+      )
+    }
     await conversationMenu("remote:1", "Close All")
-    expect(allA).toHaveBeenCalledOnce()
-    expect(allB).not.toHaveBeenCalled()
     expect(a.stores.tabs.getState().tabs).toHaveLength(0)
-    expect(b.stores.tabs.getState().tabs).toHaveLength(2)
   })
 
-  it("routes file close-others/all through A's existing dirty-close actions", async () => {
+  it("keeps the clicked file selected when closing its active conversation and same-ID remote sibling", async () => {
     const registry = setup()
     const a = registry.get("remote:1")!,
       b = registry.get("remote:2")!
+    const workspace = fixtures.get("remote:1")!
+    workspace.actions.switchFileTab.mockImplementation(() => {
+      workspace.activePane = "files"
+    })
+    a.stores.tabs.getState().setSideEffects({
+      activateConversationPane: () => {
+        workspace.activePane = "conversation"
+      },
+      acpDisconnect: async () => {},
+    })
     render(<Controls a={a} b={b} />)
-    for (const action of ["Close Others", "Close All"]) {
-      fireEvent.contextMenu(screen.getByRole("tab", { name: "a.ts remote:1" }))
-      await act(async () => {
-        screen.getByRole("menuitem", { name: action }).click()
-      })
-    }
+    fireEvent.contextMenu(screen.getByRole("tab", { name: "a.ts remote:1" }))
+    await act(async () =>
+      screen.getByRole("menuitem", { name: "Close Others" }).click()
+    )
     expect(
-      fixtures.get("remote:1")!.actions.closeOtherFileTabs
-    ).toHaveBeenCalledWith("file:/same/a.ts")
-    expect(
-      fixtures.get("remote:1")!.actions.closeAllFileTabs
-    ).toHaveBeenCalledOnce()
-    expect(
-      fixtures.get("remote:2")!.actions.closeOtherFileTabs
+      fixtures.get("remote:1")!.actions.closeFileTab
     ).not.toHaveBeenCalled()
-    expect(
-      fixtures.get("remote:2")!.actions.closeAllFileTabs
-    ).not.toHaveBeenCalled()
+    expect(fixtures.get("remote:2")!.actions.closeFileTab).toHaveBeenCalledWith(
+      "file:/same/a.ts"
+    )
+    expect(a.stores.tabs.getState().tabs).toHaveLength(0)
+    expect(b.stores.tabs.getState().tabs).toHaveLength(0)
+    expect(screen.getByRole("tab", { name: "a.ts remote:1" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
   })
 
   it("offers one focused add menu, with native picking only in the actual local owner context", async () => {
@@ -721,11 +719,7 @@ describe("unified controls with real runtime owners", () => {
       bNode = screen.getByTestId("remote:2")
     fireEvent.click(screen.getByRole("tab", { name: "a.ts local" }))
     expect(screen.getAllByRole("button", { name: "New tab" })).toHaveLength(1)
-    expect(
-      within(screen.getByRole("tablist")).getByRole("button", {
-        name: "New tab",
-      })
-    ).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "New tab" })).toBeInTheDocument()
     picker.open.mockResolvedValue("/tmp/src/../review-note.md")
     await openFileAddMenu()
     await act(async () => {

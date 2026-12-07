@@ -19,10 +19,18 @@ import {
   Settings,
   SquareTerminal,
   Columns2,
+  Check,
+  ChevronsUpDown,
+  Laptop,
+  Server,
   Rows2,
   X,
 } from "lucide-react"
-import { BackendRegistry, type BackendDescriptor } from "@/lib/backend/registry"
+import {
+  BackendRegistry,
+  canAccessHost,
+  type BackendDescriptor,
+} from "@/lib/backend/registry"
 import {
   BackendRuntime,
   createWindowInstanceId,
@@ -49,6 +57,7 @@ import { MultiHostSidebar, type HostFolderCatalog } from "./multi-host-sidebar"
 import type { CatalogRowActions } from "./project-session-list"
 import { MultiHostTabs, type WindowResourceTab } from "./multi-host-tabs"
 import { HostWorktreeDialog } from "./host-worktree-dialog"
+import { WindowProjectProvider, ProjectStart } from "./project-start"
 import { ProjectMachinePicker } from "./project-machine-picker"
 import { BackendClientProvider } from "@/contexts/backend-client-context"
 import { BackendStoresProvider } from "@/contexts/backend-stores-context"
@@ -60,6 +69,12 @@ import { RemoteWorkspaceManageDialog } from "@/components/layout/remote-workspac
 import { WindowControls } from "@/components/layout/window-controls"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "@/components/ui/dropdown-menu"
 import { usePlatform } from "@/hooks/use-platform"
 import { cn } from "@/lib/utils"
 import { toErrorMessage } from "@/lib/app-error"
@@ -286,7 +301,9 @@ export function MultiHostWorkspace({
     ReadonlyMap<BackendKey, HostSummary>
   >(new Map())
   const [focused, setFocused] = useState<BackendKey>("local")
-  const [machinesOpen, setMachinesOpen] = useState(true)
+  const [machinesOpen, setMachinesOpen] = useState(
+    () => !window.matchMedia?.("(max-width: 639px)").matches
+  )
   useEffect(() => {
     const toggle = () => setMachinesOpen((open) => !open)
     const showAssistants = () => setMachinesOpen(true)
@@ -601,6 +618,8 @@ function WindowWorkspace({
   isMac: boolean
 }) {
   const t = useTranslations("MultiHost")
+  const [cloneUrl, setCloneUrl] = useState("")
+  const [pickingForChat, setPickingForChat] = useState(false)
   const tChrome = useTranslations("Folder.folderTitleBar")
   const [assistantsHost, setAssistantsHost] = useState<HTMLDivElement | null>(
     null
@@ -897,6 +916,8 @@ function WindowWorkspace({
   }, [registry, summaries, focused, pendingSelection, setPendingSelection])
 
   const activateHost = (key: BackendKey) => {
+    if (window.matchMedia?.("(max-width: 639px)").matches)
+      setMachinesOpen(false)
     setAssistantRequest(undefined)
     setPendingSelection(null)
     setFocused(key)
@@ -972,11 +993,20 @@ function WindowWorkspace({
   const newSession = (
     key: BackendKey,
     folder: FolderDetail,
-    generation: number
+    generation: number,
+    beside = false
   ) => {
     const runtime = resolveCatalogRuntime(registry, key, generation, folder)
-    if (!runtime) return
+    if (!runtime || !canAccessHost(registry.descriptor(key))) return
     activateHost(key)
+    if (beside && focused !== key) {
+      changeLayout((previous) => ({
+        ...previous,
+        primary: focused,
+        secondary: key,
+        split: "horizontal",
+      }))
+    }
     selectFolderContext(runtime, folder)
     runtime.stores.tabs
       .getState()
@@ -1047,6 +1077,7 @@ function WindowWorkspace({
               session={session}
               attention={summaries.get(session.backendKey)?.view?.attention}
               hostName={runtime.client.name}
+              focused={focused === session.backendKey}
               isCurrent={(row) =>
                 resolveCatalogRuntime(
                   registry,
@@ -1081,13 +1112,42 @@ function WindowWorkspace({
     registry.descriptor(focused)?.status === "connected"
       ? registry.get(focused)
       : registry.get("local")
-  const addProject = () => {
-    const runtime = projectHost()
-    if (runtime) setRepositoryTarget(runtime)
+  const addProject = (host?: BackendDescriptor) => {
+    const runtime = host
+      ? resolveCatalogRuntime(registry, host.key, host.generation)
+      : projectHost()
+    if (!runtime) return
+    setPickingForChat(false)
+    setRepositoryTarget(runtime)
   }
-  const cloneProject = () => {
-    const runtime = projectHost()
-    if (runtime) setCloneTarget(runtime)
+  const cloneProject = (host?: BackendDescriptor, url = "") => {
+    const runtime = host
+      ? resolveCatalogRuntime(registry, host.key, host.generation)
+      : projectHost()
+    if (!runtime || !canAccessHost(registry.descriptor(runtime.client.key)))
+      return
+    setCloneUrl(url)
+    setCloneTarget(runtime)
+  }
+  const focusedFolder = summaries
+    .get(focused)
+    ?.folders.find(
+      (folder) =>
+        folder.id === summaries.get(focused)?.activeFolderId &&
+        folder.kind !== "chat"
+    )
+  const startConversation = (key: BackendKey = focused) => {
+    const runtime = registry.get(key)
+    if (!runtime || !canAccessHost(registry.descriptor(key))) return
+    const state = runtime.stores.workspace.getState()
+    const folder = state.allFolders.find(
+      (f) => f.id === state.activeFolderId && f.kind !== "chat"
+    )
+    if (folder) newSession(key, folder, runtime.generation)
+    else {
+      setPickingForChat(true)
+      setRepositoryTarget(runtime)
+    }
   }
   const refreshHost = (key: BackendKey, generation: number) => {
     const runtime = resolveCatalogRuntime(registry, key, generation)
@@ -1128,7 +1188,7 @@ function WindowWorkspace({
       <header
         className={cn(
           "flex h-10 shrink-0 items-center gap-1 border-b px-2",
-          isMac && "pl-20"
+          isMac && "pl-16 sm:pl-20"
         )}
       >
         <Button
@@ -1139,13 +1199,54 @@ function WindowWorkspace({
         >
           <PanelLeft className="size-4" />
         </Button>
-        <span className="max-w-40 truncate text-sm">
-          {registry.descriptor(focused)?.name ?? focused}
-        </span>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={t("switchMachine")}
+              title={t("switchMachine")}
+              className="min-w-0 max-w-48 shrink gap-1.5"
+            >
+              {focused === "local" ? <Laptop /> : <Server />}
+              <span className="max-w-36 truncate">
+                {registry.descriptor(focused)?.name ?? focused}
+              </span>
+              <ChevronsUpDown className="size-3 text-muted-foreground" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {hosts.map((host) => (
+              <DropdownMenuItem
+                key={host.key}
+                onSelect={() => activateHost(host.key)}
+              >
+                {host.key === "local" ? <Laptop /> : <Server />}
+                {host.name}
+                {host.status !== "connected" && (
+                  <span className="text-muted-foreground">
+                    {t(host.status)}
+                  </span>
+                )}
+                {host.key === focused && <Check className="ml-auto" />}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {focusedFolder && (
+          <span
+            title={focusedFolder.path}
+            className="hidden max-w-52 truncate border-l pl-2 text-[13px] font-medium sm:block"
+          >
+            {focusedFolder.alias || focusedFolder.name}
+          </span>
+        )}
         <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
         <Button
           size="icon"
           variant="ghost"
+          className="hidden sm:inline-flex"
+          title={tChrome("search")}
           aria-label={tChrome("search")}
           onClick={() => focusedView?.search()}
         >
@@ -1156,6 +1257,8 @@ function WindowWorkspace({
             <Button
               size="icon"
               variant="ghost"
+              className="hidden sm:inline-flex"
+              title={tChrome("toggleTerminal")}
               aria-label={tChrome("toggleTerminal")}
               onClick={() => focusedView?.toggleTerminal()}
             >
@@ -1164,6 +1267,8 @@ function WindowWorkspace({
             <Button
               size="icon"
               variant="ghost"
+              className="hidden sm:inline-flex"
+              title={tChrome("toggleAuxPanel")}
               aria-label={tChrome("toggleAuxPanel")}
               onClick={() => focusedView?.toggleAux()}
             >
@@ -1174,6 +1279,7 @@ function WindowWorkspace({
         <Button
           size="icon"
           variant="ghost"
+          title={t("horizontal")}
           aria-label={t("horizontal")}
           disabled={hosts.length < 2}
           onClick={() => startSplit("horizontal")}
@@ -1183,6 +1289,7 @@ function WindowWorkspace({
         <Button
           size="icon"
           variant="ghost"
+          title={t("vertical")}
           aria-label={t("vertical")}
           disabled={hosts.length < 2}
           onClick={() => startSplit("vertical")}
@@ -1193,6 +1300,7 @@ function WindowWorkspace({
           <Button
             size="icon"
             variant="ghost"
+            title={t("singleView")}
             aria-label={t("singleView")}
             onClick={() => {
               changeLayout((previous) => ({
@@ -1209,6 +1317,7 @@ function WindowWorkspace({
         <Button
           size="icon"
           variant="ghost"
+          title={tChrome("openSettings")}
           aria-label={tChrome("openSettings")}
           onClick={() => {
             void focusedRuntime?.client.api.openSettingsWindow()
@@ -1221,15 +1330,17 @@ function WindowWorkspace({
       <MultiHostTabs
         tabs={tabs}
         selected={selected}
+        generationOf={(key) => registry.descriptor(key)?.generation}
         onSelect={selectTab}
         onClose={closeTab}
         onPin={(ref) => registry.get(ref.backendKey)?.getSnapshot()?.pin?.(ref)}
-        onNewConversation={focusedView?.newChat}
-        renderTabMenu={(ref, trigger) =>
-          registry
-            .get(ref.backendKey)
-            ?.getSnapshot()
-            ?.renderTabMenu?.(ref, trigger) ?? trigger
+        onNewConversation={
+          canAccessHost(registry.descriptor(focused))
+            ? () => startConversation()
+            : undefined
+        }
+        renderTabActions={(ref) =>
+          registry.get(ref.backendKey)?.getSnapshot()?.renderTabActions?.(ref)
         }
         onTabAddMenuHost={focusedView?.setTabAddMenuHost}
         paneMaximized={focusedView?.paneMaximized}
@@ -1241,7 +1352,16 @@ function WindowWorkspace({
           {connectionError}
         </div>
       )}
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
+        {machinesOpen && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t("hideMachines")}
+            onClick={() => setMachinesOpen(false)}
+            className="absolute inset-0 z-40 bg-black/15 sm:hidden"
+          />
+        )}
         {machinesOpen && (
           <MultiHostSidebar
             hosts={hosts}
@@ -1339,7 +1459,13 @@ function WindowWorkspace({
                       >
                         <UnifiedRuntimeNavigation
                           view={focusedView}
-                          context={`${runtime.client.name} · ${folder?.kind !== "chat" && folder?.path ? folder.path : t("folderlessChats")}`}
+                          context={[
+                            runtime.client.name,
+                            folder?.kind !== "chat" && folder?.path,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                          onNewSession={() => startConversation()}
                           navItems={navItems}
                           act={act}
                         />
@@ -1356,9 +1482,12 @@ function WindowWorkspace({
             }}
             onAddRepository={(key, generation) => {
               const runtime = resolveCatalogRuntime(registry, key, generation)
-              if (runtime) setRepositoryTarget(runtime)
+              if (runtime) {
+                setPickingForChat(false)
+                setRepositoryTarget(runtime)
+              }
             }}
-            onAddProject={addProject}
+            onAddProject={() => addProject()}
             onCloneProject={cloneProject}
             onWorktrees={(key, folder, generation) => {
               const runtime = resolveCatalogRuntime(
@@ -1390,27 +1519,62 @@ function WindowWorkspace({
                 onFocus={() => setFocused(host.key)}
               >
                 <RuntimeObserver runtime={runtime} onChange={onSummary} />
-                <div className="relative h-full min-h-0">
-                  {renderWorkspace(runtime, {
-                    assistantsHost:
-                      host === homeHost &&
-                      homeStatus === "supported" &&
-                      machinesOpen
-                        ? assistantsHost
-                        : null,
-                    requestAssistant,
-                    assistantRequest:
-                      host === homeHost && homeStatus === "supported"
-                        ? assistantRequest
-                        : undefined,
-                    assistantRetry:
-                      host === homeHost ? assistantRetry : undefined,
-                    activate: () => {
-                      if (registry.get(host.key) === runtime)
-                        activateHost(host.key)
-                    },
-                  })}
-                </div>
+                <WindowProjectProvider
+                  value={{
+                    newSession: () => startConversation(host.key),
+                    start: (
+                      <ProjectStart
+                        hosts={hosts}
+                        catalogs={summaries}
+                        hostKey={host.key}
+                        onNewSession={newSession}
+                        onClone={() => cloneProject(host)}
+                        onOpen={() => addProject(host)}
+                      />
+                    ),
+                  }}
+                >
+                  <div className="relative flex h-full min-h-0 flex-col">
+                    {split && visible && (
+                      <div
+                        className={cn(
+                          "flex h-8 shrink-0 items-center gap-2 border-b px-3 text-[13px]",
+                          host.key === focused
+                            ? "bg-sidebar-accent font-medium"
+                            : "bg-sidebar text-muted-foreground"
+                        )}
+                      >
+                        {host.key === "local" ? (
+                          <Laptop className="size-3.5" />
+                        ) : (
+                          <Server className="size-3.5" />
+                        )}
+                        <span className="truncate">{host.name}</span>
+                      </div>
+                    )}
+                    <div className="relative min-h-0 flex-1">
+                      {renderWorkspace(runtime, {
+                        assistantsHost:
+                          host === homeHost &&
+                          homeStatus === "supported" &&
+                          machinesOpen
+                            ? assistantsHost
+                            : null,
+                        requestAssistant,
+                        assistantRequest:
+                          host === homeHost && homeStatus === "supported"
+                            ? assistantRequest
+                            : undefined,
+                        assistantRetry:
+                          host === homeHost ? assistantRetry : undefined,
+                        activate: () => {
+                          if (registry.get(host.key) === runtime)
+                            activateHost(host.key)
+                        },
+                      })}
+                    </div>
+                  </div>
+                </WindowProjectProvider>
                 {(host.status === "offline" ||
                   host.status === "unauthorized") && (
                   <div className="absolute bottom-7 left-2 right-2 z-40 rounded border bg-background p-2 text-xs text-destructive">
@@ -1505,7 +1669,22 @@ function WindowWorkspace({
                     if (!open) setRepositoryTarget(null)
                   }}
                   onFolderOpened={(folder) => {
-                    openRegisteredFolder(repositoryTarget, folder)
+                    if (
+                      registry.get(repositoryTarget.client.key) !==
+                      repositoryTarget
+                    )
+                      return
+                    if (pickingForChat) {
+                      repositoryTarget.stores.workspace
+                        .getState()
+                        .upsertFolder(folder)
+                      newSession(
+                        repositoryTarget.client.key,
+                        folder,
+                        repositoryTarget.generation
+                      )
+                      setRepositoryTarget(null)
+                    } else openRegisteredFolder(repositoryTarget, folder)
                     refreshHost(
                       repositoryTarget.client.key,
                       repositoryTarget.generation
@@ -1532,8 +1711,7 @@ function WindowWorkspace({
           </BackendClientProvider>
         )}
       {cloneTarget && registry.get(cloneTarget.client.key) === cloneTarget && (
-        // As above: switching machines remounts the dialog, so the URL and
-        // directory typed for one machine never clone onto another.
+        // Only the source URL follows a machine switch. Paths and credentials are scoped.
         <BackendClientProvider
           key={`${cloneTarget.client.key}:${cloneTarget.generation}`}
           client={cloneTarget.client}
@@ -1545,8 +1723,18 @@ function WindowWorkspace({
               <GitCredentialProvider>
                 <CloneDialog
                   open
+                  source={{ value: cloneUrl, onChange: setCloneUrl }}
+                  available={canAccessHost(
+                    registry.descriptor(cloneTarget.client.key)
+                  )}
                   onOpenChange={(open) => {
-                    if (!open) setCloneTarget(null)
+                    if (
+                      !open &&
+                      registry.get(cloneTarget.client.key) === cloneTarget
+                    ) {
+                      setCloneTarget(null)
+                      setCloneUrl("")
+                    }
                   }}
                   onFolderOpened={(folder) => {
                     openRegisteredFolder(cloneTarget, folder)

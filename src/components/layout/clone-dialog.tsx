@@ -3,7 +3,7 @@
 import { useAppWorkspaceStore as legacyWorkspace } from "@/stores/app-workspace-store"
 import { useBackendStores } from "@/contexts/backend-stores-selection-context"
 import { useBackendApi } from "@/contexts/backend-client-context"
-import { useState, useMemo, type ReactNode } from "react"
+import { useState, useEffect, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { Loader2 } from "lucide-react"
@@ -16,6 +16,7 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
@@ -41,7 +42,39 @@ interface CloneDialogProps {
    * caller mounts this dialog under the picked machine's providers, so the
    * clone, the directory browser and the folder it opens all run there.
    */
+  source?: { value: string; onChange(value: string): void }
+  available?: boolean
   renderMachinePicker?: (options: { disabled: boolean }) => ReactNode
+}
+
+/** Accept Git remote URLs as before, and turn a pasted GitHub page into the repository URL. */
+function cloneSource(input: string) {
+  let url = input.trim()
+  if (!url || url.startsWith("-")) return null
+  if (/^(?:www\.)?github\.com\//i.test(url)) url = "https://" + url
+  if (/^https?:\/\/(?:www\.)?github\.com(?:\/|$)/i.test(url)) {
+    const parts = url.split(/[?#]/, 1)[0].split("/").slice(3)
+    const owner = parts[0]
+    const name = parts[1]?.replace(/\.git$/i, "")
+    if (
+      !owner ||
+      !/^[\w.-]+$/.test(owner) ||
+      !name ||
+      !/^[\w.-]+$/.test(name) ||
+      /^\.{1,2}$/.test(name) ||
+      /^\.{1,2}$/.test(owner)
+    )
+      return null
+    return { url: "https://github.com/" + owner + "/" + name + ".git", name }
+  }
+  const name = url
+    .split(/[?#]/, 1)[0]
+    .replace(/\/+$/, "")
+    .split(/[/:\\]/)
+    .pop()
+    ?.replace(/\.git$/, "")
+  if (!name || name === "." || name === "..") return null
+  return { url, name }
 }
 
 export function CloneDialog({
@@ -49,6 +82,8 @@ export function CloneDialog({
   onOpenChange,
   onFolderOpened,
   renderMachinePicker,
+  source,
+  available = true,
 }: CloneDialogProps) {
   const backendStores = useBackendStores({ workspace: legacyWorkspace })
   const useAppWorkspaceStore = backendStores.workspace
@@ -59,50 +94,56 @@ export function CloneDialog({
   const tToasts = useTranslations("Folder.toasts")
   const openFolder = useAppWorkspaceStore((s) => s.openFolder)
   const { withCredentialRetry } = useGitCredential()
-  const [url, setUrl] = useState("")
-  const [targetDir, setTargetDir] = useState("")
+  const [localUrl, setLocalUrl] = useState("")
+  const url = source?.value ?? localUrl
+  const setUrl = source?.onChange ?? setLocalUrl
+  const [homeDir, setHomeDir] = useState("")
+  const [chosenDir, setChosenDir] = useState<string | null>(null)
   const [cloning, setCloning] = useState(false)
+  const [clonedPath, setClonedPath] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const remote = cloneSource(url)
+  const targetDir = chosenDir ?? homeDir
+  const fullPath =
+    remote && targetDir.trim() ? joinFsPath(targetDir.trim(), remote.name) : ""
+  const locked = cloning || clonedPath !== null
 
-  // Derived from the remote URL, so `/` is the right separator to split on
-  // regardless of the local OS. Trailing slashes come off before `.git` so
-  // `…/codeg.git/` still names the repo `codeg` — the same directory `git
-  // clone` would have picked on its own.
-  const repoName = useMemo(
-    () =>
-      url
-        .replace(/\/+$/, "")
-        .replace(/\.git$/, "")
-        .split("/")
-        .filter(Boolean)
-        .pop() || "repo",
-    [url]
-  )
-
-  // The target directory is an OS path the user typed or picked, so the clone
-  // target has to be joined with THAT path's separator — a hardcoded "/" left
-  // Windows previews reading `C:\work/codeg`.
-  const fullPath = useMemo(
-    () => joinFsPath(targetDir, repoName),
-    [targetDir, repoName]
-  )
+  useEffect(() => {
+    if (!open || !available) return
+    let active = true
+    void backendApi
+      .getHomeDirectory()
+      .then((path) => {
+        if (active) setHomeDir(path)
+      })
+      .catch(() => {
+        /* A directory can still be entered or browsed. */
+      })
+    return () => {
+      active = false
+    }
+  }, [open, available, backendApi])
 
   const resetForm = () => {
     setUrl("")
-    setTargetDir("")
+    setChosenDir(null)
+    setClonedPath(null)
     setError(null)
   }
 
   const handleClone = async () => {
-    if (!url || !targetDir) return
+    if (!remote || !fullPath || !available || cloning) return
     setCloning(true)
     setError(null)
     try {
-      await withCredentialRetry(
-        (creds) => backendApi.cloneRepository(url, fullPath, creds),
-        { remoteUrl: url }
-      )
-      const detail = await openFolder(fullPath)
+      if (!clonedPath) {
+        await withCredentialRetry(
+          (creds) => backendApi.cloneRepository(remote.url, fullPath, creds),
+          { remoteUrl: remote.url }
+        )
+        setClonedPath(fullPath)
+      }
+      const detail = await openFolder(clonedPath ?? fullPath)
       onFolderOpened?.(detail)
       onOpenChange(false)
       resetForm()
@@ -119,16 +160,29 @@ export function CloneDialog({
     <Dialog
       open={open}
       onOpenChange={(v) => {
+        if (!v && cloning) return
         onOpenChange(v)
         if (!v) resetForm()
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        aria-describedby="clone-project-description"
+      >
         <DialogHeader>
           <DialogTitle>{t("title")}</DialogTitle>
+          <DialogDescription id="clone-project-description">
+            {t("destinationHint")}
+          </DialogDescription>
         </DialogHeader>
-        <div className="space-y-4 py-2">
-          {renderMachinePicker?.({ disabled: cloning })}
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void handleClone()
+          }}
+        >
+          {renderMachinePicker?.({ disabled: locked })}
           <div className="space-y-2">
             <Label htmlFor="clone-repo-url">{t("repositoryUrl")}</Label>
             <Input
@@ -136,7 +190,9 @@ export function CloneDialog({
               placeholder={t("repositoryUrlPlaceholder")}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              disabled={cloning}
+              disabled={locked}
+              autoCapitalize="none"
+              spellCheck={false}
               autoFocus
             />
           </div>
@@ -146,36 +202,50 @@ export function CloneDialog({
               id="clone-target-dir"
               placeholder={t("directoryPlaceholder")}
               value={targetDir}
-              onValueChange={setTargetDir}
-              disabled={cloning}
+              onValueChange={setChosenDir}
+              disabled={locked}
               browseLabel={t("browseDirectory")}
             />
-            {targetDir && url && (
-              <p className="text-xs text-muted-foreground">
+            {fullPath && (
+              <p className="break-all text-[13px] text-muted-foreground">
                 {t("clonePath", { path: fullPath })}
               </p>
             )}
           </div>
-          {error && <p className="text-sm text-destructive">{error}</p>}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-            disabled={cloning}
-            type="button"
-          >
-            {t("cancel")}
-          </Button>
-          <Button
-            onClick={handleClone}
-            disabled={!url || !targetDir || cloning}
-            type="button"
-          >
-            {cloning && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-            {t("clone")}
-          </Button>
-        </DialogFooter>
+          {url.trim() && !remote && (
+            <p role="alert" className="text-sm text-destructive">
+              {t("invalidUrl")}
+            </p>
+          )}
+          {!available && (
+            <p role="status" className="text-sm text-destructive">
+              {t("machineUnavailable")}
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {clonedPath && t("openCloneFailed", { path: clonedPath })} {error}
+            </p>
+          )}
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                resetForm()
+                onOpenChange(false)
+              }}
+              disabled={cloning}
+              type="button"
+            >
+              {t("cancel")}
+            </Button>
+            <Button disabled={!fullPath || !available || cloning} type="submit">
+              {cloning && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              {t(clonedPath ? "openClone" : cloning ? "cloning" : "clone")}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   )

@@ -4566,6 +4566,12 @@
       }
     },
     "cloneDialog": {
+      "destinationHint": "Paste a repository URL and choose where to keep the working copy.",
+      "invalidUrl": "Enter a repository URL with an owner and repository name.",
+      "machineUnavailable": "Reconnect this machine or choose another machine.",
+      "openCloneFailed": "The repository is already cloned at {path}.",
+      "openClone": "Open cloned project",
+      "cloning": "Cloning…",
       "title": "Clone Repository",
       "repositoryUrl": "Repository URL",
       "repositoryUrlPlaceholder": "https://github.com/user/repo.git",
@@ -13692,6 +13698,11 @@
     }
   },
   "MultiHost": {
+    "newSessionBeside": "Start a session side by side",
+    "startProjectSession": "Start a project session",
+    "chooseCopy": "Choose the machine and working copy for this session.",
+    "workspaceTools": "Workspace tools",
+    "cloneElsewhere": "Clone on another machine",
     "executionLocation": "Execution location",
     "chooseLocation": "Choose machine and working copy",
     "locationActions": "Working copy actions",
@@ -13787,7 +13798,7 @@
     "hideMachines": "Hide sidebar",
     "addProject": "Add project",
     "openProjectFolder": "Open folder…",
-    "cloneProject": "Clone from Git…",
+    "cloneProject": "Clone from GitHub",
     "projectMachine": "Machine"
   }
 }

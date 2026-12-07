@@ -192,7 +192,7 @@ export interface RuntimeView {
   close(ref: WindowResourceRef): void
   pin?(ref: WindowResourceRef): void
   /** UI-only owner callbacks; never persisted with tab metadata. */
-  renderTabMenu?(ref: WindowResourceRef, trigger: ReactNode): ReactNode
+  renderTabActions?(ref: WindowResourceRef): ReactNode
   setTabAddMenuHost?(host: HTMLDivElement | null): void
   paneMaximized?: boolean
   togglePaneMaximized?(): void
@@ -202,7 +202,6 @@ export interface RuntimeView {
   toggleSidebar(): void
   toggleTerminal(): void
   toggleAux(): void
-  newChat?(folderless?: boolean): void
   openLocationTool?(tool: "files" | "git" | "terminal"): void
   renameConversation?(
     conversation: DbConversationSummary,

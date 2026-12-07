@@ -44,6 +44,8 @@ export async function getMessagesForLocale(
 
   const localized = await loadMessages(locale)
   const folder = localized.Folder
+  const cloneDialog =
+    typeof folder === "object" ? folder.cloneDialog : undefined
   const chat = typeof folder === "object" ? folder.chat : undefined
   const messageQueue = typeof chat === "object" ? chat.messageQueue : undefined
   const connections = typeof chat === "object" ? chat.acpConnections : undefined
@@ -77,6 +79,10 @@ export async function getMessagesForLocale(
     },
     Folder: {
       ...(typeof folder === "object" ? folder : {}),
+      cloneDialog: {
+        ...enMessages.Folder.cloneDialog,
+        ...(typeof cloneDialog === "object" ? cloneDialog : {}),
+      },
       chat: {
         ...(typeof chat === "object" ? chat : {}),
         messageQueue: {

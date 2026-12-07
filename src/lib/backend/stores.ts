@@ -44,7 +44,8 @@ export function createBackendStores(client: BackendClient) {
     client.api,
     storage,
     workspace,
-    conversationRuntime
+    conversationRuntime,
+    { allowEmpty: true } // Other machines in the same window may still have tabs.
   )
   const academic = createAcademicStore(client.academic)
   const canvas = createCanvasStore(client.api)

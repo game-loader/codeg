@@ -19,6 +19,7 @@ export function OwnedSessionCard({
   runtime,
   session,
   hostName,
+  focused,
   isCurrent,
   actions,
   attention,
@@ -27,6 +28,7 @@ export function OwnedSessionCard({
   runtime: BackendRuntime
   session: OwnedProjectSession
   hostName: string
+  focused: boolean
   isCurrent(session: OwnedProjectSession): boolean
   actions: CatalogRowActions
   attention?: AttentionIndex | null
@@ -102,13 +104,13 @@ export function OwnedSessionCard({
       data-session-key={session.key}
       data-session-owner={session.backendKey}
       data-runtime-generation={session.generation}
-      data-session-selected={tab?.id === activeTabId}
+      data-session-selected={focused && !!tab && tab.id === activeTabId}
       title={`${hostName} · ${locationLabel}`}
     >
       <SidebarConversationCard
         conversation={conversation}
         awaiting={attention?.get(conversation.id) ?? null}
-        isSelected={tab?.id === activeTabId}
+        isSelected={focused && !!tab && tab.id === activeTabId}
         isOpenInTab={!!tab}
         onSelect={() => {
           if (current())
@@ -164,17 +166,18 @@ export function OwnedSessionCard({
               }
             : undefined
         }
-        onNewConversation={() => {
-          if (current()) {
-            if (session.folder)
-              actions.onNewSession?.(
-                session.backendKey,
-                session.folder,
-                session.generation
-              )
-            else runtime.getSnapshot()?.newChat?.(true)
-          }
-        }}
+        onNewConversation={
+          session.folder
+            ? () => {
+                if (current() && session.folder)
+                  actions.onNewSession?.(
+                    session.backendKey,
+                    session.folder,
+                    session.generation
+                  )
+              }
+            : undefined
+        }
         depth={depth}
         hasChildren={conversation.child_count > 0}
         expanded={expanded}
@@ -205,6 +208,7 @@ export function OwnedSessionCard({
           runtime={runtime}
           session={session}
           hostName={hostName}
+          focused={focused}
           isCurrent={isCurrent}
           actions={actions}
           attention={attention}

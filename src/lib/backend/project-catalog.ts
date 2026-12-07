@@ -12,6 +12,7 @@ export interface ProjectSetup {
 export interface LogicalProject {
   key: string
   name: string
+  cloneUrl?: string
   setups: ProjectSetup[]
 }
 
@@ -88,6 +89,11 @@ export function projectCatalog(
         project = {
           key,
           name: identity?.repository_path ?? folder.alias ?? folder.name,
+          cloneUrl:
+            identity?.host === "github.com" &&
+            /^[\w.-]+\/[\w.-]+$/.test(identity.repository_path)
+              ? `https://github.com/${identity.repository_path}.git`
+              : undefined,
           setups: [],
         }
         projects.set(key, project)

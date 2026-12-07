@@ -43,7 +43,7 @@ import type { WindowResourceTab } from "./multi-host-tabs"
 import type { ConversationStatus, DbConversationSummary } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { FileTabAddMenu } from "@/components/files/file-workspace-tab-bar"
-import { RuntimeTabMenu } from "./runtime-tab-menu"
+import { RuntimeTabActions } from "./runtime-tab-menu"
 import { useConversationAttentionIndex } from "@/hooks/use-conversation-attention"
 import type { AssistantAvailability } from "./use-assistant-availability"
 
@@ -263,13 +263,12 @@ export function RuntimeBridge({
     },
     [key, stores]
   )
-  const renderTabMenu = useCallback(
-    (ref: WindowResourceRef, trigger: ReactNode) => (
-      <RuntimeTabMenu runtime={runtime} resource={ref} workspace={workspace}>
-        {trigger}
-      </RuntimeTabMenu>
-    ),
-    [runtime, workspace]
+  const renderTabActions = useCallback(
+    (ref: WindowResourceRef) =>
+      ref.kind === "conversation" && runtime.isCurrent() ? (
+        <RuntimeTabActions runtime={runtime} resource={ref} />
+      ) : null,
+    [runtime]
   )
   const togglePaneMaximized =
     activePane === "files"
@@ -295,20 +294,6 @@ export function RuntimeBridge({
       setRoute(route)
     },
     [routeId, setRoute, stores, clearAuxFolderContext]
-  )
-  const newChat = useCallback(
-    (folderless = false) => {
-      clearAuxFolderContext()
-      openConversations()
-      const state = stores.workspace.getState()
-      const folder = state.allFolders.find(
-        (f) => f.id === state.activeFolderId && f.kind !== "chat"
-      )
-      if (folder && !folderless)
-        stores.tabs.getState().openNewConversationTab(folder.id, folder.path)
-      else stores.tabs.getState().openChatModeTab()
-    },
-    [openConversations, stores, clearAuxFolderContext]
   )
   const openLocationTool = useCallback(
     (tool: "files" | "git" | "terminal") => {
@@ -386,13 +371,12 @@ export function RuntimeBridge({
       select,
       close,
       pin,
-      renderTabMenu,
+      renderTabActions,
       setTabAddMenuHost,
       paneMaximized,
       togglePaneMaximized: mode === "fusion" ? togglePaneMaximized : undefined,
       restoreFile,
       navigate,
-      newChat,
       openLocationTool,
       renameConversation,
       deleteConversation,
@@ -414,7 +398,6 @@ export function RuntimeBridge({
       harnessUpdates,
       attention,
       navigate,
-      newChat,
       openLocationTool,
       renameConversation,
       deleteConversation,
@@ -429,7 +412,7 @@ export function RuntimeBridge({
       select,
       close,
       pin,
-      renderTabMenu,
+      renderTabActions,
       paneMaximized,
       mode,
       togglePaneMaximized,

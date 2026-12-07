@@ -61,6 +61,7 @@ import { useAskDrawerStore } from "./use-ask-drawer-store"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 
+import { useWindowProjects } from "@/components/workspace/project-start"
 import { FolderTabsEmptyState } from "@/components/conversations/folder-tabs-empty-state"
 import { groupOfTab, shellGroupOfTab } from "@/stores/tab-store"
 import { computeRects, leafIds, normalizeTree } from "@/lib/tab-group-layout"
@@ -3189,6 +3190,7 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
 }
 
 export function ConversationDetailPanel() {
+  const windowProjects = useWindowProjects()
   const backendStoreSelection = useBackendStoreSelection()
   const { managed } = useWorkspaceRuntimeVisibility()
 
@@ -3625,6 +3627,7 @@ export function ConversationDetailPanel() {
   }, [tabs, useTabStore])
 
   if (hasNoTabs) {
+    if (windowProjects) return windowProjects.start
     return tabsFollowFolder ? <FolderTabsEmptyState /> : null
   }
 

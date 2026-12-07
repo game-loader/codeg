@@ -129,22 +129,14 @@ vi.mock("@/contexts/task-context", () => ({
 }))
 
 function projectFor(aside: HTMLElement, key: BackendKey) {
-  return [
-    ...aside.querySelectorAll<HTMLElement>("section[data-project-key]"),
-  ].find((project) =>
-    [...project.querySelectorAll<HTMLOptionElement>("option")].some((option) =>
-      option.value.includes(key)
-    )
-  )!
+  return aside
+    .querySelector<HTMLElement>('[data-location-host="' + key + '"]')!
+    .closest<HTMLElement>("section[data-project-key]")!
 }
-function chooseLocation(project: HTMLElement, key: BackendKey, path: string) {
-  const select = within(project).getByRole("combobox", {
-    name: messages.MultiHost.executionLocation,
-  })
-  const option = [...select.querySelectorAll("option")].find(
-    (option) => option.value.includes(key) && option.value.includes(path)
+function locationRow(project: HTMLElement, key: BackendKey, path: string) {
+  return project.querySelector<HTMLElement>(
+    '[data-location-host="' + key + '"][data-location-path="' + path + '"]'
   )!
-  fireEvent.change(select, { target: { value: option.value } })
 }
 async function locationAction(
   project: HTMLElement,
@@ -152,9 +144,8 @@ async function locationAction(
   path: string,
   action: string
 ) {
-  chooseLocation(project, key, path)
   await userEvent.click(
-    within(project).getByRole("button", {
+    within(locationRow(project, key, path)).getByRole("button", {
       name: messages.MultiHost.locationActions,
     })
   )
@@ -165,7 +156,9 @@ async function openLocation(
   key: BackendKey,
   path: string
 ) {
-  await locationAction(project, key, path, messages.MultiHost.openFolder)
+  fireEvent.click(
+    within(locationRow(project, key, path)).getAllByRole("button")[0]
+  )
 }
 
 function connection(id: number): RemoteWorkspaceConnection {
@@ -226,12 +219,14 @@ function ClonePicker() {
   )
 }
 
-/** "Add project" is a menu of opening a folder and cloning from Git. */
 async function addProject(choice: "openProjectFolder" | "cloneProject") {
-  const user = userEvent.setup({ pointerEventsCheck: 0 })
-  await user.click(screen.getByRole("button", { name: "Add project" }))
-  await user.click(
-    screen.getByRole("menuitem", { name: messages.MultiHost[choice] })
+  await userEvent.click(
+    screen.getByRole("button", {
+      name:
+        choice === "cloneProject"
+          ? messages.MultiHost.cloneProject
+          : messages.MultiHost.addProject,
+    })
   )
 }
 
@@ -445,9 +440,6 @@ function EmptyConversationPanel({ runtime }: { runtime: BackendRuntime }) {
     mocks.runtimes.set(runtime.client.key, runtime)
     const { tabs, workspace } = runtime.stores
     tabs.runRecoveryOnce()
-    expect(tabs.getState().tabs[0]).toMatchObject({ isChat: true, folderId: 0 })
-    tabs.getState().closeTab(tabs.getState().tabs[0].id)
-    tabs.runRecoveryOnce()
     expect(tabs.getState().tabs).toHaveLength(0)
     const root = folder(runtime.client.name)
     const child = { ...root, id: 2, parent_id: 1, path: "/same/worktree" }
@@ -512,9 +504,10 @@ it.each(["Projects", "Machines"])(
       folderId,
       agentType: "codex",
     }))
-    if (mode === "Projects") chooseLocation(rows, "remote:1", "/same/repo")
     fireEvent.click(
-      within(rows).getAllByRole("button", {
+      within(
+        mode === "Projects" ? locationRow(rows, "remote:1", "/same/repo") : rows
+      ).getAllByRole("button", {
         name: mode === "Projects" ? "New Session" : "New Session · Machine A",
       })[0]
     )
@@ -805,9 +798,14 @@ describe("single-window machine integration", () => {
       "data-visible",
       "true"
     )
-    fireEvent.click(
+    await userEvent.click(
       within(hostNode("remote:1")).getByRole("button", {
-        name: "Open repository",
+        name: messages.MultiHost.addRepository,
+      })
+    )
+    await userEvent.click(
+      screen.getByRole("menuitem", {
+        name: messages.MultiHost.openProjectFolder,
       })
     )
     fireEvent.click(screen.getByRole("button", { name: "Pick on remote:1" }))
@@ -868,13 +866,13 @@ describe("single-window machine integration", () => {
           targetDir: "/remote/r",
           credentials: null,
         },
-        undefined
+        { timeoutMs: 600_000 }
       )
     )
     expect(mocks.remotes.get(1)?.call).not.toHaveBeenCalledWith(
       "clone_repository",
       expect.anything(),
-      undefined
+      expect.anything()
     )
     expect(mocks.shell.call).not.toHaveBeenCalledWith(
       "clone_repository",
@@ -1083,9 +1081,12 @@ it.each(["Projects", "Machines"])(
       "Existing worktree"
     )
     expect(openB).not.toHaveBeenCalled()
-    if (mode === "Projects") chooseLocation(aRows, "remote:1", "/same/repo")
     fireEvent.click(
-      within(aRows).getByRole("button", {
+      within(
+        mode === "Projects"
+          ? locationRow(aRows, "remote:1", "/same/repo")
+          : aRows
+      ).getByRole("button", {
         name: mode === "Projects" ? "New Session" : "New Session · Machine A",
       })
     )

@@ -4566,6 +4566,12 @@
       }
     },
     "cloneDialog": {
+      "destinationHint": "粘贴仓库地址，选择工作副本的保存位置。",
+      "invalidUrl": "请输入包含所有者和仓库名的仓库地址。",
+      "machineUnavailable": "请重新连接这台机器，或选择其他机器。",
+      "openCloneFailed": "仓库已克隆到 {path}。",
+      "openClone": "打开已克隆的项目",
+      "cloning": "正在克隆…",
       "title": "克隆仓库",
       "repositoryUrl": "仓库地址",
       "repositoryUrlPlaceholder": "https://github.com/user/repo.git",
@@ -13692,6 +13698,11 @@
     }
   },
   "MultiHost": {
+    "newSessionBeside": "并排新建会话",
+    "startProjectSession": "新建项目会话",
+    "chooseCopy": "选择这次会话使用的机器和工作副本。",
+    "workspaceTools": "工作区工具",
+    "cloneElsewhere": "克隆到其他机器",
     "executionLocation": "执行位置",
     "chooseLocation": "选择机器和工作目录",
     "locationActions": "工作目录操作",
@@ -13787,7 +13798,7 @@
     "hideMachines": "隐藏侧边栏",
     "addProject": "添加项目",
     "openProjectFolder": "打开文件夹…",
-    "cloneProject": "从 Git 克隆…",
+    "cloneProject": "从 GitHub 克隆",
     "projectMachine": "机器"
   }
 }

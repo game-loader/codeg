@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import { CloneDialog } from "./clone-dialog"
 
-const api = vi.hoisted(() => ({ cloneRepository: vi.fn() }))
+const api = vi.hoisted(() => ({
+  cloneRepository: vi.fn(),
+  getHomeDirectory: vi.fn(async () => "/home/me"),
+}))
 vi.mock("@/lib/api", () => api)
 
 const platform = vi.hoisted(() => ({
@@ -110,7 +113,7 @@ describe("CloneDialog clone path preview", () => {
     })
 
     expect(api.cloneRepository).toHaveBeenCalledWith(
-      "https://github.com/xintaofei/codeg",
+      "https://github.com/xintaofei/codeg.git",
       previewed,
       undefined
     )
@@ -211,4 +214,40 @@ describe("CloneDialog opened-folder report", () => {
     expect(started).toHaveBeenCalledWith(detail)
     expect(later).not.toHaveBeenCalled()
   })
+})
+
+it("clones a pasted GitHub page into the selected machine’s home without a directory pick", async () => {
+  withCredentialRetry.mockImplementation((run) => run(undefined))
+  renderDialog()
+  fireEvent.change(screen.getByLabelText(/repository url/i), {
+    target: { value: "  github.com/octocat/Hello-World/tree/main  " },
+  })
+  await screen.findByText("Clone path: /home/me/Hello-World")
+  await act(async () =>
+    screen.getByRole("button", { name: /^clone$/i }).click()
+  )
+  expect(api.cloneRepository).toHaveBeenCalledWith(
+    "https://github.com/octocat/Hello-World.git",
+    "/home/me/Hello-World",
+    undefined
+  )
+})
+
+it("retries registration without cloning again after Git succeeded", async () => {
+  vi.clearAllMocks()
+  withCredentialRetry.mockImplementation((run) => run(undefined))
+  openFolder
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ id: 3 })
+  renderDialog()
+  fillForm("https://github.com/octocat/Hello-World", "/srv/repos")
+  await act(async () =>
+    screen.getByRole("button", { name: /^clone$/i }).click()
+  )
+  expect(screen.getByRole("alert")).toHaveTextContent("/srv/repos/Hello-World")
+  await act(async () =>
+    screen.getByRole("button", { name: "Open cloned project" }).click()
+  )
+  expect(api.cloneRepository).toHaveBeenCalledTimes(1)
+  expect(openFolder).toHaveBeenCalledTimes(2)
 })

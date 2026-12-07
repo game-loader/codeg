@@ -43,7 +43,7 @@ export function StatusBar() {
   }
 
   return (
-    <div className="h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted ps-2 pe-4 flex items-center justify-between text-xs text-muted-foreground">
+    <div className="@container/status flex h-8 shrink-0 items-center justify-between gap-2 border-t border-border ps-2 pe-4 text-xs text-muted-foreground ws-chrome-border ws-surface-muted">
       {/* The branch selector, context-window circle and agent connection status
           moved to the below-composer folder/branch row; the left side now
           carries the SRN account entry (the window's bottom-left corner) —
@@ -70,11 +70,11 @@ export function StatusBar() {
           quick actions used to have a launcher of their own beside it; they
           are now the rows of the entry's menu, so nothing else sits
           on the rail. */}
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3 overflow-hidden">
         <StatusBarSrn />
         <StatusBarStats />
       </div>
-      <div className="flex items-center gap-4">
+      <div className="flex min-w-0 items-center gap-4 @max-[42rem]/status:gap-2">
         <StatusBarUpdate />
         <StatusBarTasks />
         {/* Command launcher (moved from the aux "session details" tab), taking

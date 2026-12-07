@@ -32,10 +32,13 @@ export function StatusBarTasks() {
     <div className="flex items-center gap-2">
       {runningTask && (
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="truncate max-w-40">
+          <span
+            className="max-w-40 truncate @max-[42rem]/status:max-w-24"
+            title={runningTask.label || runningTask.description}
+          >
             {runningTask.label || runningTask.description}
           </span>
-          <Skeleton className="h-1 w-28 rounded bg-primary/80" />
+          <Skeleton className="h-1 w-28 rounded bg-primary/80 @max-[42rem]/status:hidden" />
           <Spinner className="h-3 w-3 shrink-0" />
         </div>
       )}

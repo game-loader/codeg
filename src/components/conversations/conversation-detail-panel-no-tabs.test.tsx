@@ -91,11 +91,8 @@ function watchDraft() {
     }))
 }
 
-it("keeps managed context-only root/worktree selection empty after closing the recovered folderless chat", () => {
+it("keeps managed root and worktree selections empty until a project session is requested", () => {
   const { workspace, tabs } = runtime.stores
-  tabs.runRecoveryOnce()
-  expect(tabs.getState().tabs[0]).toMatchObject({ isChat: true, folderId: 0 })
-  tabs.getState().closeTab(tabs.getState().tabs[0].id)
   tabs.runRecoveryOnce()
   expect(tabs.getState().tabs).toHaveLength(0)
   const draft = vi.spyOn(tabs.getState(), "openNewConversationTab")
@@ -131,7 +128,7 @@ it.each([undefined, false])(
   }
 )
 
-it("preserves initial repository draft recovery and its saved composer text", () => {
+it("preserves an existing repository draft and its saved text without creating an extra draft", () => {
   const { workspace, tabs, storage } = runtime.stores
   workspace.setState({
     allFolders: [root],
@@ -143,7 +140,7 @@ it("preserves initial repository draft recovery and its saved composer text", ()
   expect(bridge).not.toHaveBeenCalled()
   view.unmount()
   bridge.mockRestore()
-  tabs.runRecoveryOnce()
+  tabs.getState().openNewConversationTab(root.id, root.path)
   const draft = tabs.getState().tabs[0]
   expect(draft).toMatchObject({
     folderId: 1,

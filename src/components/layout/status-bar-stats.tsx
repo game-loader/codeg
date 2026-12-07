@@ -36,10 +36,10 @@ export function StatusBarStats() {
   if (!remoteConnection && !stats) return null
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex min-w-0 items-center gap-3">
       {remoteConnection && (
         <span
-          className="flex max-w-40 items-center gap-1.5"
+          className="flex min-w-0 max-w-40 items-center gap-1.5"
           // Name on the first line, service URL on the second — the same two
           // lines the tooltip used to stack.
           title={`${remoteConnection.name}\n${remoteConnection.base_url}`}

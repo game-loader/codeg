@@ -2,7 +2,7 @@
 
 import { useId } from "react"
 import { useTranslations } from "next-intl"
-import type { BackendDescriptor } from "@/lib/backend/registry"
+import { canAccessHost, type BackendDescriptor } from "@/lib/backend/registry"
 import type { BackendKey } from "@/lib/backend/types"
 
 /** Where a new project opens. Unavailable machines stay listed with status. */
@@ -30,7 +30,11 @@ export function ProjectMachinePicker({
         onChange={(event) => onChange(event.target.value as BackendKey)}
       >
         {hosts.map((host) => (
-          <option key={host.key} value={host.key}>
+          <option
+            key={host.key}
+            value={host.key}
+            disabled={!canAccessHost(host)}
+          >
             {host.status === "connected"
               ? host.name
               : `${host.name} · ${t(host.status)}`}

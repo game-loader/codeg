@@ -15,6 +15,7 @@ import {
   MessagesSquare,
   ListChevronsDownUp,
   Crosshair,
+  ChevronDown,
   ChartNoAxesCombined,
   ListFilter,
   X,
@@ -87,45 +88,56 @@ const ICONS = {
 export function UnifiedRuntimeNavigation({
   view,
   context,
+  onNewSession,
   navItems,
   act,
 }: {
   view: RuntimeView
   context: string
+  onNewSession(): void
   navItems: SidebarNavItemVisibility
   act(action: (view: RuntimeView) => void): void
 }) {
   const t = useTranslations("Folder.sidebar")
+  const multi = useTranslations("MultiHost")
   const chrome = useTranslations("Folder.folderTitleBar")
   const tokens = useTranslations("Folder.statusBar.tokens")
   const navigate = (route: WorkbenchRouteId) =>
     act((owner) => owner.navigate(route))
   return (
-    <nav aria-label={t("title")} className="border-b p-2">
+    <nav aria-label={t("title")} className="shrink-0 border-y px-3 py-2">
       <p
-        className="mb-1 truncate text-xs text-muted-foreground"
+        className="mb-1 truncate text-[13px] font-medium text-muted-foreground"
         title={context}
       >
         {context}
       </p>
-      <SidebarNavButton
-        icon={SquarePen}
-        label={t("newChat")}
-        onClick={() => act((owner) => owner.newChat?.())}
-      />
-      <SidebarNavButton
-        icon={Search}
-        label={chrome("search")}
-        onClick={() => act((owner) => owner.search())}
-      />
-      <SidebarNavButton
-        icon={MessagesSquare}
-        label={t("title")}
-        active={view.routeId === "conversations"}
-        onClick={() => navigate("conversations")}
-      />
-      {SIDEBAR_NAV_ITEM_IDS.filter((id) => isNavItemVisible(navItems, id)).map(
-        (id) => (
+      <div className="grid grid-cols-2 gap-x-1">
+        <SidebarNavButton
+          icon={SquarePen}
+          label={t("newChat")}
+          onClick={onNewSession}
+        />
+        <SidebarNavButton
+          icon={Search}
+          label={chrome("search")}
+          onClick={() => act((owner) => owner.search())}
+        />
+      </div>
+      <details className="group/tools">
+        <summary className="flex cursor-pointer list-none items-center justify-between rounded-md px-1.5 py-1.5 text-[13px] text-muted-foreground hover:bg-sidebar-accent [&::-webkit-details-marker]:hidden">
+          {multi("workspaceTools")}
+          <ChevronDown className="size-3.5 group-open/tools:rotate-180" />
+        </summary>
+        <SidebarNavButton
+          icon={MessagesSquare}
+          label={t("title")}
+          active={view.routeId === "conversations"}
+          onClick={() => navigate("conversations")}
+        />
+        {SIDEBAR_NAV_ITEM_IDS.filter((id) =>
+          isNavItemVisible(navItems, id)
+        ).map((id) => (
           <SidebarNavButton
             key={id}
             icon={ICONS[id]}
@@ -143,15 +155,15 @@ export function UnifiedRuntimeNavigation({
             active={view.routeId === id}
             onClick={() => navigate(id)}
           />
-        )
-      )}
-      <AcademicSidebar />
-      <SidebarNavButton
-        icon={ChartNoAxesCombined}
-        label={tokens("tokenUsage")}
-        active={view.routeId === "tokenUsage"}
-        onClick={() => navigate("tokenUsage")}
-      />
+        ))}
+        <AcademicSidebar />
+        <SidebarNavButton
+          icon={ChartNoAxesCombined}
+          label={tokens("tokenUsage")}
+          active={view.routeId === "tokenUsage"}
+          onClick={() => navigate("tokenUsage")}
+        />
+      </details>
     </nav>
   )
 }
@@ -280,7 +292,9 @@ export function UnifiedHistoryControls({
           <SidebarSectionOrderControl
             order={sectionOrder}
             onMove={onMoveSection}
-            hiddenSections={showRecent ? undefined : new Set(["recent"])}
+            hiddenSections={
+              new Set(showRecent ? ["chats"] : ["chats", "recent"])
+            }
           />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -328,8 +342,8 @@ export function UnifiedTagFilterButton({
   const reachable = (catalog?.conversations ?? []).filter(
     (conversation) =>
       conversation.parent_id == null &&
-      (conversation.kind === "chat" ||
-        folders.some((folder) => folder.id === conversation.folder_id))
+      conversation.kind !== "chat" &&
+      folders.some((folder) => folder.id === conversation.folder_id)
   )
   const counts = new Map<number, number>()
   for (const conversation of reachable)
