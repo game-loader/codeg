@@ -304,16 +304,20 @@ export const usePersonalAgentRoster = Object.assign(function useRosterSelector<
 
 /** The roster, kept up to date while anything holds it. */
 export function useRoster(enabled = true): RosterEntry[] | null {
+  useRosterHold(enabled)
+  return usePersonalAgentRoster((s) => (enabled ? s.entries : null))
+}
+
+export function useRosterHold(enabled = true): void {
   const runtime = useRosterRuntime()
   useEffect(() => {
     if (enabled) return runtime.hold()
   }, [enabled, runtime])
-  return useStore(runtime.store, (s) => (enabled ? s.entries : null))
 }
 
 /** One assistant's live state, while the roster is held. */
 export function useBotLive(botId: number | null | undefined): BotLive | null {
-  useRoster()
+  useRosterHold()
   return usePersonalAgentRoster(
     (s) => s.entries?.find((e) => e.id === botId)?.live ?? null
   )

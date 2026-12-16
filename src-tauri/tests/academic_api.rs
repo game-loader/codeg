@@ -75,7 +75,7 @@ async fn rows(state: &AppState, table: &str) -> i64 {
     state
         .db
         .conn
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DbBackend::Sqlite,
             format!("SELECT COUNT(*) AS n FROM {table}"),
         ))

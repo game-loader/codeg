@@ -333,7 +333,7 @@ mod tests {
     async fn empty_and_oversize_batches_do_not_access_database() {
         // A disconnected DB proves validation happens before the lookup.
         let db = AppDatabase {
-            conn: sea_orm::DatabaseConnection::Disconnected,
+            conn: sea_orm::DatabaseConnection::default(),
         };
         assert!(list_repository_project_identities_core(&db, vec![])
             .await

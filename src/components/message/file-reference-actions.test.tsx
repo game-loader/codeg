@@ -6,7 +6,6 @@ import { BackendClientProvider } from "@/contexts/backend-client-context"
 import enMessages from "@/i18n/messages/en.json"
 import { WORKSPACE_DOWNLOAD_CANCELLED } from "@/lib/api"
 import type { BackendClient } from "@/lib/backend/types"
-import { resetHomeDirCacheForTests } from "@/lib/file-open-target"
 
 const mocks = vi.hoisted(() => ({
   isLocalDesktop: vi.fn(() => true),
@@ -67,7 +66,20 @@ import {
   resolveFileReferenceTarget,
   systemFileManagerLabelKey,
 } from "./file-reference-actions"
-function renderActions(target: string, client?: BackendClient) {
+import { resetHomeDirCacheForTests } from "@/lib/file-open-target"
+import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
+
+function renderActions(target: string, rootOrClient?: string | BackendClient) {
+  const transcriptRoot =
+    typeof rootOrClient === "string" ? rootOrClient : undefined
+  const client = typeof rootOrClient === "object" ? rootOrClient : undefined
+  const actions = (
+    <FileReferenceActions target={target}>
+      <button type="button" data-testid="badge">
+        app.ts
+      </button>
+    </FileReferenceActions>
+  )
   const badge = (
     // The outer handler stands in for the conversation panel's own context menu
     // (copy text / export / …), which wraps the whole transcript.
@@ -76,11 +88,13 @@ function renderActions(target: string, client?: BackendClient) {
         onContextMenu={mocks.ancestorContextMenu}
         onPointerDown={mocks.ancestorPointerDown}
       >
-        <FileReferenceActions target={target}>
-          <button type="button" data-testid="badge">
-            app.ts
-          </button>
-        </FileReferenceActions>
+        {transcriptRoot ? (
+          <MarkdownImageProvider rootPath={transcriptRoot}>
+            {actions}
+          </MarkdownImageProvider>
+        ) : (
+          actions
+        )}
       </div>
     </NextIntlClientProvider>
   )
@@ -434,6 +448,44 @@ describe("FileReferenceActions", () => {
       )
     })
     expect(mocks.downloadWorkspaceFile).toHaveBeenCalledTimes(1)
+  })
+
+  it("resolves a relative path against the transcript's root, as a click opens it", async () => {
+    // An assistant's reply names files in its working directory, not in the
+    // folder active in the workspace (`/repo`).
+    renderActions("./notes/a.md", "/home/me/assistant")
+    openMenu()
+
+    fireEvent.click(item("Copy absolute path"))
+    await waitFor(() => {
+      expect(mocks.copyTextFromMenu).toHaveBeenCalledWith(
+        "/home/me/assistant/notes/a.md"
+      )
+    })
+
+    openMenu()
+    fireEvent.click(item("Download file"))
+    await waitFor(() => {
+      expect(mocks.downloadWorkspaceFile).toHaveBeenCalledWith(
+        "/home/me/assistant",
+        "notes/a.md",
+        "a.md"
+      )
+    })
+  })
+
+  it("keeps an absolute link into the active folder downloadable under another transcript root", async () => {
+    renderActions("file:///repo/src/app.ts", "/home/me/assistant")
+    openMenu()
+
+    fireEvent.click(item("Download file"))
+    await waitFor(() => {
+      expect(mocks.downloadWorkspaceFile).toHaveBeenCalledWith(
+        "/repo",
+        "src/app.ts",
+        "app.ts"
+      )
+    })
   })
 
   it("downloads a `../` file outside the folder without offering a relative copy", async () => {

@@ -146,7 +146,10 @@ function transport(key: BackendKey) {
       if (command === "get_folder_conversation")
         return { conversation: { id: 1, title: "existing", turns: [] } }
       if (command === "get_or_create_chat_folder")
-        return { folder: { ...root, id: 3, kind: "chat" }, path: "/chat" }
+        return {
+          folder: { ...root, id: 3, kind: "chat", path: "/chat" },
+          path: "/chat",
+        }
       if (command === "create_chat_dir") return { path: "/chat" }
       return undefined
     }
@@ -161,6 +164,7 @@ function transport(key: BackendKey) {
 }
 vi.mock("next-intl", async (original) => ({
   ...(await original<typeof import("next-intl")>()),
+  useLocale: () => "en",
   useTranslations: (namespace: string) => (key: string) => {
     let value: unknown = messages
     for (const part of `${namespace}.${key}`.split("."))
@@ -296,7 +300,7 @@ function Probe({ runtime }: { runtime: BackendRuntime }) {
       allFolders:
         runtime.client.key === "local"
           ? []
-          : [root, tree, { ...root, id: 3, kind: "chat" }],
+          : [root, tree, { ...root, id: 3, kind: "chat", path: "/chat" }],
       conversations: fixtures.db.get(runtime.client.key),
       foldersLoading: false,
       conversationsLoading: false,
@@ -800,11 +804,12 @@ it.each([messages.MultiHost.files, messages.MultiHost.git])(
         .getState()
         .tabs.find((tab) => tab.id === a.stores.tabs.getState().activeTabId)
     ).toMatchObject({ conversationId: 3 })
-    expect(panel()).toHaveTextContent("Session Details content")
-    // Only Session Details is left, so the tab rail draws no triggers at all.
-    expect(
-      runtimeNode.querySelectorAll('[data-slot="tabs-trigger"]')
-    ).toHaveLength(0)
+    // A saved chat has its own Files tab; a draft has no directory yet.
+    expect(panel()).toHaveTextContent(
+      label === messages.MultiHost.files
+        ? "Files remote:1 /chat"
+        : "Session Details content"
+    )
     act(() => a.stores.tabs.getState().switchTab(draft.id))
     expect(panel()).toHaveTextContent("Session Details content")
     expect(

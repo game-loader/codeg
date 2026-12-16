@@ -1,4 +1,12 @@
 import {
+  admittedOrThrow,
+  feedbackItemOrThrow,
+  permissionAnswerOrThrow,
+  readFeedbackOutcome,
+  readPermissionSettlement,
+  readPromptOutcome,
+} from "./extensions/acp-compat"
+import {
   getActiveRemoteConnectionId,
   getActiveRemoteTransportConfig,
   getShellTransport,
@@ -95,6 +103,8 @@ import type {
   ConversationOutline,
   CommitMessageSettings,
   GeneratedCommitMessage,
+  GeneratedPrText,
+  PrTextSettings,
   AgentDelegationDefaults,
   AgentOptionsSnapshot,
   Automation,
@@ -133,6 +143,7 @@ import type {
   WorkTaskDraft,
   WorkTaskEvent,
   WorkTaskFolderSettings,
+  WorkTaskGuideDelivery,
   WorkTaskTemplate,
   WorkTaskUncommittedFile,
   ConversationSummary,
@@ -146,6 +157,12 @@ import type {
   ConversationConnectionInfo,
   LiveSessionSnapshot,
   FeedbackItem,
+  FeedbackSubmitOutcome,
+  PermissionSettlement,
+  PromptHandle,
+  PromptOriginal,
+  PromptReroute,
+  PromptSendOutcome,
   QuestionAnswer,
   PlanApprovalAnswer,
   AcpAgentInfo,
@@ -288,6 +305,8 @@ import type {
   TokenUsageReport,
   TokenUsageSyncResult,
   TokenUsageSyncStatus,
+  UsageLimitsSettings,
+  UsageLimitsSnapshot,
 } from "./types"
 
 /**
@@ -1159,12 +1178,24 @@ export interface ExternalDowngrade {
   path: string
 }
 
+export interface WorkIgnoreHand {
+  dispatchId: number | null
+  watchId?: number | null
+  at: string | null
+}
+
 export interface StagedRestore {
   stagingDir: string
   manifest: BackupManifest
   restoredExternalPath?: string | null
   skippedConflicts: string[]
   refusedExternal?: RefusedExternal[]
+  /**
+   * Archive files not restored because their names can't be file names on
+   * this system (a Linux backup restored on Windows), as the archive names
+   * them. Absent when there were none.
+   */
+  skippedUnsupportedNames?: string[]
   /** Set when the requested external mode could not be honored. */
   externalDowngraded?: ExternalDowngrade | null
 }
@@ -1422,24 +1453,13 @@ export function createBackendApi(binding: BackendApiBinding) {
     clientMessageId: string | null = null,
     rewind: PromptRewindTarget | null = null
   ): Promise<void> {
-    try {
-      await transport.call("acp_prompt", {
-        connectionId,
-        // Strip in every mode where the prompt leaves through an HTTP body:
-        // pure web (`!isDesktop`) and desktop-attached-to-remote-workspace.
-        blocks: stripUploadedImagePayloads(
-          blocks,
-          !isDesktop() || remoteConnectionId !== null
-        ),
-        folderId,
-        conversationId,
-        clientMessageId,
-        ...(rewind ? { rewind } : {}),
-      })
-    } catch (e) {
-      if (isTurnInProgressRejection(e)) throw new TurnBusyError()
-      throw asConversationMovedError(e) ?? asRewindRefusedError(e) ?? e
-    }
+    const outcome = await acpPromptOutcome(connectionId, blocks, {
+      folderId,
+      conversationId,
+      clientMessageId,
+      rewind,
+    })
+    admittedOrThrow(outcome)
   }
 
   async function acpSetMode(
@@ -1527,11 +1547,9 @@ export function createBackendApi(binding: BackendApiBinding) {
     requestId: string,
     optionId: string
   ): Promise<void> {
-    return transport.call("acp_respond_permission", {
-      connectionId,
-      requestId,
-      optionId,
-    })
+    return permissionAnswerOrThrow(
+      await acpRespondPermissionSettlement(connectionId, requestId, optionId)
+    )
   }
 
   /**
@@ -3451,12 +3469,18 @@ export function createBackendApi(binding: BackendApiBinding) {
   async function gitWorktreeAdd(
     path: string,
     branchName: string,
-    worktreePath: string
-  ): Promise<void> {
-    return transport.call("git_worktree_add", {
+    worktreePath: string,
+    base?: string | null
+  ): Promise<string | null> {
+    // The path the worktree was created at: an extension's
+    // `worktree.create.before` may choose another (extensions plan §7.6).
+    // `null` from a server older than that. `base`: what the branch starts
+    // from (a commit or ref); omitted = HEAD.
+    return transport.call<string | null>("git_worktree_add", {
       path,
       branchName,
       worktreePath,
+      ...(base ? { base } : {}),
     })
   }
 
@@ -4816,7 +4840,11 @@ export function createBackendApi(binding: BackendApiBinding) {
     commitMessage?: string,
     /** The run the asking dialog showed: a task run again since is refused.
      *  Omitted: the run in review now. */
-    expectRunSeq?: number
+    expectRunSeq?: number,
+    /** The description of a pull request this delivery opens, as the user
+     *  approved it; codeg's closing references and provenance follow it.
+     *  Omitted (or blank): only those, as every delivery always had. */
+    prBody?: string
   ): Promise<string> {
     return transport.call("work_task_deliver_pr", {
       id,
@@ -4827,6 +4855,7 @@ export function createBackendApi(binding: BackendApiBinding) {
       ...(closes === undefined ? {} : { closes }),
       ...(commitMessage === undefined ? {} : { commitMessage }),
       ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
+      ...(prBody === undefined ? {} : { prBody }),
     })
   }
 
@@ -6211,8 +6240,11 @@ export function createBackendApi(binding: BackendApiBinding) {
     return transport.call("generative_ui_apply_links", { ops })
   }
 
-  async function generativeUiReadContent(): Promise<string> {
-    return transport.call("generative_ui_read_content")
+  async function generativeUiReadContent(skillId?: string): Promise<string> {
+    return transport.call(
+      "generative_ui_read_content",
+      skillId === undefined ? undefined : { skillId }
+    )
   }
 
   async function getFeedbackSettings(): Promise<FeedbackSettings> {
@@ -6243,17 +6275,9 @@ export function createBackendApi(binding: BackendApiBinding) {
     text: string,
     blocks?: PromptInputBlock[] | null
   ): Promise<FeedbackItem> {
-    return transport.call("submit_session_feedback", {
-      connectionId,
-      text,
-      blocks:
-        blocks && blocks.length > 0
-          ? stripUploadedImagePayloads(
-              blocks,
-              !isDesktop() || remoteConnectionId !== null
-            )
-          : null,
-    })
+    return feedbackItemOrThrow(
+      await submitSessionFeedbackOutcome(connectionId, text, blocks)
+    )
   }
 
   async function getQuestionSettings(): Promise<QuestionSettings> {
@@ -7307,8 +7331,14 @@ export function createBackendApi(binding: BackendApiBinding) {
 
   /** [Ignore] on a row waiting on the owner: `mark` (`ActivityRow.dismiss`),
    *  the row as it stood, out of every list until it moves on. */
-  async function personalAgentActivityDismiss(mark: string): Promise<void> {
-    return transport.call("personal_agent_activity_dismiss", { mark })
+  async function personalAgentActivityDismiss(
+    mark: string,
+    hand?: WorkIgnoreHand | null
+  ): Promise<void> {
+    return transport.call("personal_agent_activity_dismiss", {
+      mark,
+      hand: hand ?? null,
+    })
   }
 
   /** [Ignore] on a card waiting on the owner — in the conversation, or its
@@ -7325,6 +7355,8 @@ export function createBackendApi(binding: BackendApiBinding) {
       phase?: string | null
       updatedAt?: string | null
       rowMark?: string | null
+      /** The work the row is of, ignored with the card as it stands. */
+      hand?: WorkIgnoreHand | null
     }
   ): Promise<void> {
     return transport.call("personal_agent_notice_ignore", {
@@ -7679,11 +7711,9 @@ export function createBackendApi(binding: BackendApiBinding) {
     optionId: string,
     bot?: number | null
   ): Promise<void> {
-    return transport.call("personal_agent_respond_permission", {
-      requestId,
-      optionId,
-      botId: bot ?? null,
-    })
+    return permissionAnswerOrThrow(
+      await personalAgentRespondPermissionSettlement(requestId, optionId, bot)
+    )
   }
 
   async function personalAgentItems(
@@ -7950,7 +7980,229 @@ export function createBackendApi(binding: BackendApiBinding) {
     return transport.call("forge_auto_scan_now", { folderId })
   }
 
+  async function acpPromptOutcome(
+    connectionId: string,
+    blocks: PromptInputBlock[],
+    opts: {
+      folderId?: number | null
+      conversationId?: number | null
+      clientMessageId?: string | null
+      rewind?: PromptRewindTarget | null
+      promptHandle?: PromptHandle | null
+    } = {}
+  ): Promise<PromptSendOutcome> {
+    try {
+      const raw = await transport.call<unknown>("acp_prompt", {
+        connectionId,
+        // Strip in every mode where the prompt leaves through an HTTP body:
+        // pure web (`!isDesktop`) and desktop-attached-to-remote-workspace.
+        blocks: stripUploadedImagePayloads(
+          blocks,
+          !isDesktop() || remoteConnectionId !== null
+        ),
+        folderId: opts.folderId ?? null,
+        conversationId: opts.conversationId ?? null,
+        clientMessageId: opts.clientMessageId ?? null,
+        ...(opts.rewind ? { rewind: opts.rewind } : {}),
+        ...(opts.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+      })
+      return readPromptOutcome(raw)
+    } catch (e) {
+      if (isTurnInProgressRejection(e)) throw new TurnBusyError()
+      throw asConversationMovedError(e) ?? asRewindRefusedError(e) ?? e
+    }
+  }
+
+  async function acpRespondPermissionSettlement(
+    connectionId: string,
+    requestId: string,
+    optionId: string
+  ): Promise<PermissionSettlement> {
+    const raw = await transport.call<unknown>("acp_respond_permission", {
+      connectionId,
+      requestId,
+      optionId,
+    })
+    return readPermissionSettlement(raw)
+  }
+
+  async function acpCursorTrustWorkspace(path: string): Promise<string> {
+    return transport.call("acp_cursor_trust_workspace", { path })
+  }
+
+  async function personalAgentRespondPermissionSettlement(
+    requestId: string,
+    optionId: string,
+    bot?: number | null
+  ): Promise<PermissionSettlement> {
+    const raw = await transport.call<unknown>(
+      "personal_agent_respond_permission",
+      {
+        requestId,
+        optionId,
+        botId: bot ?? null,
+      }
+    )
+    return readPermissionSettlement(raw)
+  }
+
+  async function usageLimitsSnapshot(): Promise<UsageLimitsSnapshot> {
+    return transport.call("usage_limits_snapshot")
+  }
+
+  async function usageLimitsRefresh(
+    options: { ids?: string[]; manual?: boolean } = {}
+  ): Promise<UsageLimitsSnapshot> {
+    return transport.call("usage_limits_refresh", {
+      ids: options.ids ?? null,
+      manual: options.manual ?? false,
+    })
+  }
+
+  async function usageLimitsSaveSettings(
+    settings: UsageLimitsSettings
+  ): Promise<UsageLimitsSnapshot> {
+    return transport.call("usage_limits_save_settings", { settings })
+  }
+
+  async function workTaskGeneratePrText(params: {
+    requestId: string
+    taskId: number
+    expectRunSeq: number | null
+    /** The issues ticked in the dialog, while the task's closing list is not
+     *  fixed yet. */
+    closes: number[] | null
+    /** The delivery will commit the worktree's leftovers too. */
+    includeUncommitted: boolean
+    draft: boolean
+    titleHint: string | null
+    bodyHint: string | null
+  }): Promise<GeneratedPrText> {
+    return transport.call(
+      "work_task_generate_pr_text",
+      {
+        requestId: params.requestId,
+        taskId: params.taskId,
+        expectRunSeq: params.expectRunSeq,
+        closes: params.closes,
+        includeUncommitted: params.includeUncommitted,
+        draft: params.draft,
+        titleHint: params.titleHint,
+        bodyHint: params.bodyHint,
+      },
+      { timeoutMs: 30 * 60_000 }
+    )
+  }
+
+  async function workTaskGeneratePrTextCancel(
+    requestId: string
+  ): Promise<void> {
+    return transport.call("work_task_generate_pr_text_cancel", {
+      requestId,
+    })
+  }
+
+  async function getPrTextSettings(
+    folderId: number | null
+  ): Promise<PrTextSettings | null> {
+    return transport.call("get_pr_text_settings", { folderId })
+  }
+
+  async function setPrTextSettings(
+    folderId: number | null,
+    settings: PrTextSettings
+  ): Promise<PrTextSettings> {
+    return transport.call("set_pr_text_settings", { folderId, settings })
+  }
+
+  async function deletePrTextSettings(folderId: number): Promise<void> {
+    return transport.call("delete_pr_text_settings", { folderId })
+  }
+
+  async function workTaskGuide(
+    id: number,
+    text: string,
+    blocks?: PromptInputBlock[] | null,
+    /** The run it was written for: a task run again since is refused. */
+    expectRunSeq?: number
+  ): Promise<WorkTaskGuideDelivery> {
+    return transport.call("work_task_guide", {
+      id,
+      text,
+      blocks: stripUploadedTaskBlocks(blocks),
+      ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
+    })
+  }
+
+  async function workTaskAddNote(
+    id: number,
+    text: string,
+    blocks?: PromptInputBlock[] | null
+  ): Promise<void> {
+    return transport.call("work_task_add_note", {
+      id,
+      text,
+      blocks: stripUploadedTaskBlocks(blocks),
+    })
+  }
+
+  async function submitSessionFeedbackOutcome(
+    connectionId: string,
+    text: string,
+    blocks?: PromptInputBlock[] | null
+  ): Promise<FeedbackSubmitOutcome> {
+    const raw = await transport.call<unknown>("submit_session_feedback", {
+      connectionId,
+      text,
+      blocks:
+        blocks && blocks.length > 0
+          ? stripUploadedImagePayloads(
+              blocks,
+              !isDesktop() || remoteConnectionId !== null
+            )
+          : null,
+    })
+    return readFeedbackOutcome(raw)
+  }
+
+  async function exchangeSessionFeedbackHandle(
+    connectionId: string,
+    feedbackId: string
+  ): Promise<PromptReroute> {
+    return transport.call<PromptReroute>("exchange_session_feedback_handle", {
+      connectionId,
+      feedbackId,
+    })
+  }
+
+  async function acpGetPromptOriginal(
+    conversationId: number,
+    sendId: string
+  ): Promise<PromptOriginal | null> {
+    return transport.call<PromptOriginal | null>("acp_get_prompt_original", {
+      conversationId,
+      sendId,
+    })
+  }
+
   return {
+    acpPromptOutcome,
+    acpRespondPermissionSettlement,
+    acpCursorTrustWorkspace,
+    personalAgentRespondPermissionSettlement,
+    usageLimitsSnapshot,
+    usageLimitsRefresh,
+    usageLimitsSaveSettings,
+    workTaskGeneratePrText,
+    workTaskGeneratePrTextCancel,
+    getPrTextSettings,
+    setPrTextSettings,
+    deletePrTextSettings,
+    workTaskGuide,
+    workTaskAddNote,
+    submitSessionFeedbackOutcome,
+    exchangeSessionFeedbackHandle,
+    acpGetPromptOriginal,
     acpUpdateSystemAgent,
     assistantList,
     personalAgentGet,
@@ -9614,8 +9866,9 @@ export const rollbackToSnapshot: BackendApi["rollbackToSnapshot"] = (...args) =>
 export const discardPendingRestore: BackendApi["discardPendingRestore"] = (
   ...args
 ) => getDefaultBackendApi().discardPendingRestore(...args)
-export const folderForgeRemote: BackendApi["folderForgeRemote"] = (...args) =>
-  getDefaultBackendApi().folderForgeRemote(...args)
+export const folderForgeRemote: BackendApi["folderForgeRemote"] = async (
+  ...args
+) => getDefaultBackendApi().folderForgeRemote(...args)
 export const forgeListIssues: BackendApi["forgeListIssues"] = (...args) =>
   getDefaultBackendApi().forgeListIssues(...args)
 export const forgeTabCount: BackendApi["forgeTabCount"] = (...args) =>
@@ -9951,3 +10204,45 @@ export const loadDeepSeekProviderRoutes: BackendApi["loadDeepSeekProviderRoutes"
   (...args) => getDefaultBackendApi().loadDeepSeekProviderRoutes(...args)
 export const updateDeepSeekProviderRoutes: BackendApi["updateDeepSeekProviderRoutes"] =
   (...args) => getDefaultBackendApi().updateDeepSeekProviderRoutes(...args)
+
+export const acpPromptOutcome: BackendApi["acpPromptOutcome"] = (...args) =>
+  getDefaultBackendApi().acpPromptOutcome(...args)
+export const acpRespondPermissionSettlement: BackendApi["acpRespondPermissionSettlement"] =
+  (...args) => getDefaultBackendApi().acpRespondPermissionSettlement(...args)
+export const acpCursorTrustWorkspace: BackendApi["acpCursorTrustWorkspace"] = (
+  ...args
+) => getDefaultBackendApi().acpCursorTrustWorkspace(...args)
+export const personalAgentRespondPermissionSettlement: BackendApi["personalAgentRespondPermissionSettlement"] =
+  (...args) =>
+    getDefaultBackendApi().personalAgentRespondPermissionSettlement(...args)
+export const usageLimitsSnapshot: BackendApi["usageLimitsSnapshot"] = (
+  ...args
+) => getDefaultBackendApi().usageLimitsSnapshot(...args)
+export const usageLimitsRefresh: BackendApi["usageLimitsRefresh"] = (...args) =>
+  getDefaultBackendApi().usageLimitsRefresh(...args)
+export const usageLimitsSaveSettings: BackendApi["usageLimitsSaveSettings"] = (
+  ...args
+) => getDefaultBackendApi().usageLimitsSaveSettings(...args)
+export const workTaskGeneratePrText: BackendApi["workTaskGeneratePrText"] = (
+  ...args
+) => getDefaultBackendApi().workTaskGeneratePrText(...args)
+export const workTaskGeneratePrTextCancel: BackendApi["workTaskGeneratePrTextCancel"] =
+  (...args) => getDefaultBackendApi().workTaskGeneratePrTextCancel(...args)
+export const getPrTextSettings: BackendApi["getPrTextSettings"] = (...args) =>
+  getDefaultBackendApi().getPrTextSettings(...args)
+export const setPrTextSettings: BackendApi["setPrTextSettings"] = (...args) =>
+  getDefaultBackendApi().setPrTextSettings(...args)
+export const deletePrTextSettings: BackendApi["deletePrTextSettings"] = (
+  ...args
+) => getDefaultBackendApi().deletePrTextSettings(...args)
+export const workTaskGuide: BackendApi["workTaskGuide"] = (...args) =>
+  getDefaultBackendApi().workTaskGuide(...args)
+export const workTaskAddNote: BackendApi["workTaskAddNote"] = (...args) =>
+  getDefaultBackendApi().workTaskAddNote(...args)
+export const submitSessionFeedbackOutcome: BackendApi["submitSessionFeedbackOutcome"] =
+  (...args) => getDefaultBackendApi().submitSessionFeedbackOutcome(...args)
+export const exchangeSessionFeedbackHandle: BackendApi["exchangeSessionFeedbackHandle"] =
+  (...args) => getDefaultBackendApi().exchangeSessionFeedbackHandle(...args)
+export const acpGetPromptOriginal: BackendApi["acpGetPromptOriginal"] = (
+  ...args
+) => getDefaultBackendApi().acpGetPromptOriginal(...args)

@@ -30,7 +30,7 @@ import {
 import type { RosterEntry } from "@/lib/types"
 import {
   usePersonalAgentRosterStore,
-  useRoster,
+  useRosterHold,
 } from "@/stores/personal-agent-roster-store"
 import {
   usePersonalAgentUi,
@@ -82,7 +82,7 @@ export function useAssistantShortcuts(): void {
   const { focused } = useWorkspaceRuntimeVisibility()
   const ownsEvent = useRuntimeEventScope()
   // The roster stays read while the page is up.
-  useRoster()
+  useRosterHold()
   const rosterStore = usePersonalAgentRosterStore()
   const { shortcuts } = useShortcutSettings()
   const locale = useLocale()

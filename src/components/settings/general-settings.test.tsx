@@ -55,7 +55,11 @@ vi.mock("@/lib/api", () => ({
 }))
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
-vi.mock("@/lib/platform", () => ({ isDesktop: () => true }))
+vi.mock("@/lib/platform", () => ({
+  isDesktop: () => true,
+  // Read by the extensions switch (the Experimental section).
+  onTransportReconnect: () => () => {},
+}))
 vi.mock("@/lib/transport", () => ({
   getActiveRemoteConnectionId: () => null,
   getServerBaseUrl: () => "http://localhost:3000",

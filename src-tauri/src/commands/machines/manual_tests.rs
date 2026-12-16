@@ -33,7 +33,7 @@ async fn database() -> DatabaseConnection {
     let builder = DbBackend::Sqlite;
     let table =
         Schema::new(builder).create_table_from_entity(crate::db::entities::app_metadata::Entity);
-    conn.execute(builder.build(&table)).await.unwrap();
+    conn.execute(&table).await.unwrap();
     conn
 }
 
@@ -158,7 +158,7 @@ async fn database_failure_rolls_back_password_changes_and_deletions() {
     let conn = database().await;
     let secrets = MemorySecrets::default();
     let machine = save_with_store(&conn, input(), &secrets).await.unwrap();
-    conn.execute(Statement::from_string(DbBackend::Sqlite,
+    conn.execute_raw(Statement::from_string(DbBackend::Sqlite,
         "CREATE TRIGGER fail_machine_write BEFORE UPDATE ON app_metadata BEGIN SELECT RAISE(FAIL, 'simulated'); END;".to_string()
     )).await.unwrap();
     assert!(save_with_store(

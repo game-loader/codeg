@@ -41,7 +41,8 @@ export function isUncPath(path: string): boolean {
  * today).
  */
 export function normalizeAbsPath(path: string): string {
-  let normalized = normalizeSlashPath(path.trim())
+  // Whitespace can be part of a directory or file name.
+  let normalized = normalizeSlashPath(path)
   // URL-style Windows paths ("/C:/x") — the leading slash is a URL
   // artifact (e.g. rehype-harden's re-rooting), not a path component.
   if (/^\/[a-zA-Z]:\//.test(normalized)) {
@@ -217,10 +218,7 @@ function fetchHomeDir(
 
 /** True when the path is `~` or starts with `~/` (or `~\`). */
 export function isHomeRelativePath(path: string): boolean {
-  const trimmed = path.trim()
-  return (
-    trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")
-  )
+  return path === "~" || path.startsWith("~/") || path.startsWith("~\\")
 }
 
 export async function expandHomePath(
@@ -230,8 +228,7 @@ export async function expandHomePath(
   if (!isHomeRelativePath(path)) return path
   try {
     const home = await fetchHomeDir(backendApi)
-    const trimmed = path.trim()
-    const remainder = trimmed === "~" ? "" : trimmed.slice(2)
+    const remainder = path.slice(2)
     return joinRootRel(home, remainder)
   } catch {
     return path

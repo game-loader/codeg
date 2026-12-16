@@ -29,6 +29,7 @@ import { toast } from "sonner"
 import { ShieldCheck } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import {
   Popover,
   PopoverContent,
@@ -49,6 +50,7 @@ import { useAskDrawerStore } from "@/components/conversations/use-ask-drawer-sto
 import { useBackendEventScope } from "@/hooks/use-runtime-event-scope"
 import { messageFingerprint } from "@/lib/message-check"
 import { toErrorMessage } from "@/lib/app-error"
+import { useDocumentVisible } from "@/lib/document-visibility"
 import { followPersonalAgentLink } from "@/lib/personal-agent-notify"
 import {
   PERSONAL_AGENT_CHANGED_EVENT,
@@ -227,12 +229,28 @@ function ChecksOf({
     }
   }, [conversationId, platform, reload])
 
+  const hostHidden = useOverlayHostHidden()
+  const documentVisible = useDocumentVisible()
+  const visible = !hostHidden && documentVisible
+  const wasPollingHiddenRef = useRef(false)
+
   const running = checks.some((c) => c.state === "checking")
   useEffect(() => {
-    if (!running) return
+    if (!running) {
+      wasPollingHiddenRef.current = false
+      return
+    }
+    if (!visible) {
+      wasPollingHiddenRef.current = true
+      return
+    }
+    if (wasPollingHiddenRef.current) {
+      wasPollingHiddenRef.current = false
+      reload()
+    }
     const poll = setInterval(reload, RUNNING_POLL_MS)
     return () => clearInterval(poll)
-  }, [running, reload])
+  }, [running, visible, reload])
 
   const byMessage = useMemo(() => {
     const map = new Map<string, MessageCheck[]>()

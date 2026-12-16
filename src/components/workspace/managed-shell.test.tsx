@@ -51,6 +51,10 @@ const code = ts.transpileModule(
 let sidebarOpen = true
 let restored = false
 const bindings = {
+  useExtensionWorkspaceActionsWidth: () => 0,
+  useExtensionWorkspaceActionsAuxOverhang: () => 0,
+  useExtensionWorkspaceActionsAuxOverhangFor: () => 0,
+  ExtensionAuxOverhangProvider: React.Fragment,
   React,
   useRef: React.useRef,
   useState: React.useState,

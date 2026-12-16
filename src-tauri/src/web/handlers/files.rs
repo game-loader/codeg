@@ -222,84 +222,9 @@ pub async fn create_file_tree_entry(
 // Attachment upload
 // ---------------------------------------------------------------------------
 
-/// Default hard cap on a single uploaded attachment.
-///
-/// The effective server-side cap is controlled by `CODEG_UPLOAD_MAX_BYTES`
-/// (see [`upload_max_bytes`]). It applies to web / remote-workspace uploads
-/// and to a desktop paste with no file behind it (`store_attachment_bytes`);
-/// oversize is rejected with a visible toast. The default matches the desktop
-/// drag-drop image limit (`DRAG_DROP_IMAGE_MAX_BYTES`, 20 MB). Uploaded images
-/// are re-inlined into the prompt server-side (`acp::prompt_hydration`), so
-/// this also bounds that read-back. The handler streams to disk chunk-by-chunk,
-/// so raising the cap does not change peak memory. The chunk-summing check
-/// inside the streaming loop is the authoritative boundary; the route's
-/// `DefaultBodyLimit` (the effective
-/// value + 64 KiB of multipart overhead, see `router.rs`) rejects grossly
-/// oversized bodies before they stream.
-pub const DEFAULT_UPLOAD_MAX_BYTES: u64 = 20 * 1024 * 1024;
-pub const UPLOAD_MAX_BYTES_ENV: &str = "CODEG_UPLOAD_MAX_BYTES";
-
-/// Parse a positive byte size from `CODEG_UPLOAD_MAX_BYTES`.
-///
-/// Plain byte counts and binary-style suffixes are accepted, for example
-/// `209715200`, `200M`, `200MB`, `200MiB`, `1G`, and `1GB`. Whitespace around
-/// or between the number and suffix is ignored. A zero, negative value,
-/// overflow, or unknown suffix is rejected so callers can fall back safely.
-fn parse_upload_max_bytes(raw: Option<&str>) -> Result<u64, String> {
-    let Some(raw) = raw else {
-        return Ok(DEFAULT_UPLOAD_MAX_BYTES);
-    };
-    let normalized = raw.trim().to_ascii_uppercase();
-    if normalized.is_empty() {
-        return Ok(DEFAULT_UPLOAD_MAX_BYTES);
-    }
-
-    let suffixes = [
-        ("KIB", 1024_u64),
-        ("MIB", 1024_u64 * 1024),
-        ("GIB", 1024_u64 * 1024 * 1024),
-        ("KB", 1024_u64),
-        ("MB", 1024_u64 * 1024),
-        ("GB", 1024_u64 * 1024 * 1024),
-        ("K", 1024_u64),
-        ("M", 1024_u64 * 1024),
-        ("G", 1024_u64 * 1024 * 1024),
-        ("B", 1_u64),
-        ("", 1_u64),
-    ];
-    let (number, multiplier) = suffixes
-        .iter()
-        .find_map(|(suffix, multiplier)| {
-            normalized
-                .strip_suffix(*suffix)
-                .map(str::trim_end)
-                .filter(|number| !number.is_empty())
-                .map(|number| (number, *multiplier))
-        })
-        .ok_or_else(|| raw.trim().to_string())?;
-    if !number.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(raw.trim().to_string());
-    }
-    let number = number.parse::<u64>().map_err(|_| raw.trim().to_string())?;
-    if number == 0 {
-        return Err(raw.trim().to_string());
-    }
-    number
-        .checked_mul(multiplier)
-        .filter(|bytes| *bytes > 0)
-        .ok_or_else(|| raw.trim().to_string())
-}
-
-/// Effective per-file upload limit for the current server process.
-///
-/// The upstream fixed `UPLOAD_MAX_BYTES` constant is deliberately replaced by
-/// this reader so deployments can raise the cap (`CODEG_UPLOAD_MAX_BYTES=200M`)
-/// without a rebuild; the streaming handler and the route's body limit both
-/// consult it.
-pub fn upload_max_bytes() -> u64 {
-    parse_upload_max_bytes(std::env::var(UPLOAD_MAX_BYTES_ENV).ok().as_deref())
-        .unwrap_or(DEFAULT_UPLOAD_MAX_BYTES)
-}
+pub use crate::web::upload_limit::{
+    parse_upload_max_bytes, upload_max_bytes, DEFAULT_UPLOAD_MAX_BYTES, UPLOAD_MAX_BYTES_ENV,
+};
 
 /// Env-controlled cap on the *total* bytes resident under
 /// `uploads_root/`. The configured per-file limit bounds one payload; this

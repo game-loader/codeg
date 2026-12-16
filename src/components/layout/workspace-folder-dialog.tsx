@@ -58,6 +58,11 @@ import {
 } from "@/components/shared/directory-browser"
 
 import { useImeGuard } from "@/hooks/use-ime-guard"
+import { ExtensionNewWorkspaceItems } from "@/components/extensions/mounts/new-workspace-items"
+import type {
+  NewWorkspaceDraft,
+  NewWorkspacePatch,
+} from "@/lib/extensions/types.gen"
 import { isDesktop } from "@/lib/platform"
 import { parentFsPath } from "@/lib/path-utils"
 
@@ -236,6 +241,17 @@ export function WorkspaceFolderDialog({
     const path = Array.isArray(selected) ? selected[0] : selected
     if (path) setRootPath(path)
   }, [backendPlatform])
+
+  // Extension fields under the browser (extensions plan §8.5
+  // `newWorkspaceItems`): they see the path so far, and a checked patch only
+  // fills the path box — "Next" still opens it.
+  const extensionDraft = useMemo<NewWorkspaceDraft>(
+    () => ({ target: "workspace", path: rootPath.trim() || null }),
+    [rootPath]
+  )
+  const applyExtensionPatch = useCallback((patch: NewWorkspacePatch) => {
+    if (patch.path) setRootPath(patch.path)
+  }, [])
 
   // ── Step 2: link targets ──────────────────────────────────────────────────
 
@@ -470,6 +486,11 @@ export function WorkspaceFolderDialog({
                   />
                 ) : null
               }
+            />
+            <ExtensionNewWorkspaceItems
+              target="workspace"
+              draft={extensionDraft}
+              onApplyPatch={applyExtensionPatch}
             />
             <DialogFooter>
               <Button

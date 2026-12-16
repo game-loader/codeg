@@ -50,6 +50,10 @@ const passChildren = ({ children }: { children: React.ReactNode }) => (
   <>{children}</>
 )
 const bindings = {
+  useExtensionWorkspaceActionsWidth: () => 0,
+  useExtensionWorkspaceActionsAuxOverhang: () => 0,
+  useExtensionWorkspaceActionsAuxOverhangFor: () => 0,
+  ExtensionAuxOverhangProvider: React.Fragment,
   React,
   useRef: React.useRef,
   useState: React.useState,

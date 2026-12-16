@@ -32,10 +32,14 @@ export type WorkbenchRouteId =
   | "tasks"
   | "forge"
   | "tokenUsage"
+  | "usageLimits"
   | "canvas"
   | "academic"
   | "machines"
   | "harness"
+  /** An extension's full page (plan deltas D44): which one is kept in
+   *  memory by the extensions store (`pageTarget`), not in the route. */
+  | "extension"
 
 interface WorkbenchRouteContextValue {
   routeId: WorkbenchRouteId

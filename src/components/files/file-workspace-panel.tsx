@@ -31,7 +31,6 @@ import {
   type FileWorkspaceTab,
 } from "@/contexts/workspace-context"
 import { BrowserTabView } from "@/components/browser/browser-tab-view"
-import { PdfPreview } from "@/components/files/pdf-preview"
 import { ImagePreview } from "@/components/files/image-preview"
 import { VideoPreview } from "@/components/files/video-preview"
 import { HtmlPreview } from "@/components/files/html-preview"
@@ -40,6 +39,12 @@ import {
   KeptOfficePreviews,
   isOfficeFileTab,
 } from "@/components/files/kept-office-previews"
+import { PdfPreview } from "@/components/files/pdf-preview"
+import {
+  ExtensionFileViewer,
+  fileViewerKey,
+  useFileTabViewers,
+} from "@/components/extensions/mounts/file-viewers"
 import { isHtmlPreviewable } from "@/lib/language-detect"
 import { DiffViewer } from "@/components/diff/diff-viewer"
 import { ImageDiffView } from "@/components/diff/image-diff-view"
@@ -828,6 +833,10 @@ function FileWorkspacePanelBody() {
   // keeps ../-style and root-relative references working for in-workspace
   // files; files outside every folder are confined to their own directory.
   const previewRoot = owningFolder?.rootPath ?? activeIo?.rootPath ?? null
+  // Extension file viewers (plan §8.5): the viewer this tab was switched to
+  // in the header's "open with" menu, if any (never while extensions are
+  // off).
+  const extensionViewer = useFileTabViewers(activeFileTab).chosen
   const activeScope = activeFileTab?.id ?? "__default__"
   const editorModelPath = buildMonacoModelPath(
     activeFileTab?.path ?? null,
@@ -1922,6 +1931,18 @@ function FileWorkspacePanelBody() {
   // keeps it mounted while other tabs are in front.
   if (isOfficeFileTab(activeFileTab)) {
     return null
+  }
+
+  // An extension's file viewer (plan §8.5 `fileViewers`), when this tab was
+  // switched to one: its frame panel, editing through this tab's buffer.
+  if (isFileTab && activeFileTab && extensionViewer) {
+    return (
+      <ExtensionFileViewer
+        key={`${activeFileTab.id}:${fileViewerKey(extensionViewer)}`}
+        tabId={activeFileTab.id}
+        choice={extensionViewer}
+      />
+    )
   }
 
   // HTML preview (sandboxed iframe)

@@ -25,12 +25,13 @@ import {
 import { toast } from "sonner"
 import { useStore } from "zustand"
 
-import type { TaskActionHandlers } from "@/components/tasks/task-actions"
 import { useTaskDialogs } from "@/components/tasks/use-task-dialogs"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
 import { useTasksView } from "@/contexts/tasks-view-context"
+import type { TaskActionHandlers } from "@/components/tasks/task-actions"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { readGroups } from "@/lib/activity-groups"
 import type { PersonalAgentSnapshot, WorkTask } from "@/lib/types"
 import {
@@ -199,9 +200,12 @@ export function ActivityList({
     // Where it leads closes the drawer when it has to (a card in the
     // conversation); a task's or work's own sheet opens over it — this
     // list's, under it, kept.
-    return () => {
-      markReturn(uiStore.getState().viewBot)
-      open()
+    return {
+      what: open.what,
+      run: () => {
+        markReturn(uiStore.getState().viewBot)
+        open.run()
+      },
     }
   }
   const openEditor = usePersonalAgentUi((s) => s.openRoutineEditor)
@@ -370,9 +374,9 @@ export function ActivityList({
         className="text-xs leading-5 text-muted-foreground"
         data-pa-today-brief={view.brief.kind}
       >
-        <span className="activity-shimmer">
+        <ShimmerText active>
           {tt(view.brief.kind === "wrap" ? "preparingWrap" : "preparingBrief")}
-        </span>
+        </ShimmerText>
       </p>
     ) : null
   const rowsOf = (g: ActivityGroup) =>

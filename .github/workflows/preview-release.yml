@@ -220,8 +220,10 @@ jobs:
           BUILD_TARGET: ${{ matrix.target }}
         run: |
           cargo build --manifest-path src-tauri/Cargo.toml --locked --release \
-            --no-default-features --features server-bin,cli-bin,mcp-bin,computer-helper \
-            --bin codeg-server --bin codeg-cli --bin codeg-mcp --bin codeg-computer-helper \
+            --no-default-features --features server-bin --bin codeg-server \
+            --target "$BUILD_TARGET"
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --release \
+            -p codeg-mcp -p codeg-cli -p codeg-computer-helper \
             --target "$BUILD_TARGET"
 
       - name: Package and smoke test native executables

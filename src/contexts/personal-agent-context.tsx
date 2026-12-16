@@ -38,6 +38,9 @@ export interface LiveTurn {
   ver: number
 }
 
+/** Replies lately seen settled that a store remembers (`lateSettled`). */
+const LATE_SETTLED = 64
+
 /** The longest a recovery's reads hold back what is pushed meanwhile. */
 const RECOVER_HOLD_MS = 5_000
 
@@ -77,10 +80,6 @@ interface PersonalAgentContextValue {
   routineVersion: number
   /** The agent waits on the owner (a question or permission request). */
   needsOwner: boolean
-  /** Each reply in flight as last heard, by reply row id: the step it is
-   *  on and every text run so far — the newest copy only (by `ver`), and
-   *  none once the row settled. */
-  liveReplies: ReadonlyMap<number, LiveTurn>
   /** The dispatches the cards on the page point at, by id. */
   dispatchById: ReadonlyMap<number, DispatchInfo>
   /** Read these dispatches again (a [Stop] that did not see its own write
@@ -96,6 +95,32 @@ interface PersonalAgentContextValue {
 const PersonalAgentContext = createContext<PersonalAgentContextValue | null>(
   null
 )
+
+/** Each reply in flight as last heard, by reply row id: the step it is on
+ *  and every text run so far — the newest copy only (by `ver`), and none
+ *  once the row settled. Provided apart from the store's value: it changes
+ *  with every few words, and in the value it drew the whole page again each
+ *  time. It still goes wherever the value goes, in the same commit (a viewed
+ *  assistant's store hands both up at once), so a reply's words are never
+ *  drawn against rows from before them. */
+type LiveReplies = ReadonlyMap<number, LiveTurn>
+
+const NO_LIVE_REPLIES: LiveReplies = new Map()
+
+const LiveRepliesContext = createContext<LiveReplies>(NO_LIVE_REPLIES)
+
+/** Every reply in flight of the store read below, by reply row id. */
+export function useLiveReplies(): LiveReplies {
+  return useContext(LiveRepliesContext)
+}
+
+/** Reply `rowId` in flight, as last heard. */
+export function useLiveReply(
+  rowId: number | null | undefined
+): LiveTurn | undefined {
+  const live = useContext(LiveRepliesContext)
+  return rowId == null ? undefined : live.get(rowId)
+}
 
 /** A switch to another assistant under way (`ViewedPersonalAgentProvider`):
  *  the one picked (`to`, `null` the primary) is still being read, and the
@@ -153,6 +178,26 @@ export function stampKey(stamp: string): string {
   )
   if (!m) return stamp
   return `${m[1]}T${m[2]}.${(m[3] ?? "").padEnd(9, "0").slice(0, 9)}`
+}
+
+/** A reply done running: its row holds all it says, no copy in flight. */
+function settledReply(row: TimelineRow): boolean {
+  return row.kind === "reply" && row.data?.state !== "running"
+}
+
+/** The replies in flight, less those `rows` say have settled. */
+function dropSettled(
+  held: LiveReplies,
+  rows: readonly TimelineRow[]
+): LiveReplies {
+  if (held.size === 0) return held
+  let next: Map<number, LiveTurn> | null = null
+  for (const row of rows) {
+    if (!held.has(row.id) || !settledReply(row)) continue
+    next ??= new Map(held)
+    next.delete(row.id)
+  }
+  return next ?? held
 }
 
 /** Merge rows into the held set by id, keeping id order. */
@@ -291,10 +336,12 @@ function PersonalAgentStoreProvider({
   botId: number | null
   enabled: boolean
 }) {
-  const value = usePersonalAgentStore(botId, enabled)
+  const [value, live] = usePersonalAgentStore(botId, enabled)
   return (
     <PersonalAgentContext.Provider value={value}>
-      {children}
+      <LiveRepliesContext.Provider value={live}>
+        {children}
+      </LiveRepliesContext.Provider>
     </PersonalAgentContext.Provider>
   )
 }
@@ -303,7 +350,7 @@ function PersonalAgentStoreProvider({
 function usePersonalAgentStore(
   botId: number | null,
   enabled = true
-): PersonalAgentContextValue {
+): [PersonalAgentContextValue, LiveReplies] {
   const backendApi = useBackendApi()
   const backendPlatform = useBackendPlatform()
   const [snapshot, setSnapshot] = useState<PersonalAgentSnapshot | null>(null)
@@ -321,9 +368,7 @@ function usePersonalAgentStore(
   const [dispatchVersion, setDispatchVersion] = useState(0)
   const [itemVersion, setItemVersion] = useState(0)
   const [routineVersion, setRoutineVersion] = useState(0)
-  const [liveReplies, setLiveReplies] = useState<ReadonlyMap<number, LiveTurn>>(
-    () => new Map()
-  )
+  const [liveReplies, setLiveReplies] = useState<LiveReplies>(NO_LIVE_REPLIES)
   const [dispatchById, setDispatchById] = useState<
     ReadonlyMap<number, DispatchInfo>
   >(() => new Map())
@@ -356,10 +401,16 @@ function usePersonalAgentStore(
   /** A copy of reply `rowId` in flight: taken only when newer than the one
    *  held (a slow read never takes text back), and never once the row
    *  settled — the settled row draws it then, alone. */
+  /** Replies lately seen settled, oldest first: a copy pushed after the row
+   *  that settled it, before that row is drawn (`rowsRef` still says it
+   *  runs), is not taken either. Only the latest few — a late copy follows
+   *  its reply's end closely. */
+  const lateSettled = useRef(new Set<number>())
   const takeLive = useCallback(
     (rowId: number, turn: LiveTurn) => {
+      if (lateSettled.current.has(rowId)) return
       const row = rowsRef.current.find((r) => r.id === rowId)
-      if (row && row.kind === "reply" && row.data?.state !== "running") return
+      if (row && settledReply(row)) return
       const r = recovering.current
       if (r.active) {
         const had = r.held.get(rowId)
@@ -384,6 +435,19 @@ function usePersonalAgentStore(
   const merge = useCallback((incoming: readonly TimelineRow[]) => {
     if (incoming.length === 0) return
     setRows((held) => mergeRows(held, incoming))
+    // A reply settled draws from its row from here on: its copy goes, in the
+    // same update, or every reply the window ever streamed stayed held.
+    const late = lateSettled.current
+    for (const row of incoming) {
+      if (!settledReply(row)) continue
+      late.delete(row.id)
+      late.add(row.id)
+    }
+    for (const id of late) {
+      if (late.size <= LATE_SETTLED) break
+      late.delete(id)
+    }
+    setLiveReplies((held) => dropSettled(held, incoming))
   }, [])
 
   /** Read the snapshot, tagged with the order it was asked for; `null`
@@ -415,10 +479,11 @@ function usePersonalAgentStore(
           // it holds from here on is the new one's.
           recovering.current.rows = []
           recovering.current.held.clear()
+          lateSettled.current.clear()
           rowsRef.current = []
           setRows([])
           setHasOlder(false)
-          setLiveReplies(new Map())
+          setLiveReplies(NO_LIVE_REPLIES)
           setDispatchById(new Map())
           setQuoted(new Map())
           changedSince.current = null
@@ -507,7 +572,11 @@ function usePersonalAgentStore(
       r.rows = []
       r.held.clear()
       merge(rows)
-      for (const [rowId, turn] of held) publishLive(rowId, turn)
+      // Not a copy of a reply the rows read or waiting say settled (both
+      // merged by now).
+      for (const [rowId, turn] of held) {
+        if (!lateSettled.current.has(rowId)) publishLive(rowId, turn)
+      }
       if (rows.some(movesUnseen)) nudgeStatusRef.current()
     }
     const timer = setTimeout(() => {
@@ -896,7 +965,6 @@ function usePersonalAgentStore(
       itemVersion,
       routineVersion,
       needsOwner,
-      liveReplies,
       dispatchById,
       refetchDispatches: fetchDispatches,
       quoted,
@@ -915,7 +983,6 @@ function usePersonalAgentStore(
       itemVersion,
       routineVersion,
       needsOwner,
-      liveReplies,
       dispatchById,
       fetchDispatches,
       quoted,
@@ -923,7 +990,7 @@ function usePersonalAgentStore(
     ]
   )
 
-  return value
+  return [value, liveReplies]
 }
 
 /** The primary's store, where the page shows another assistant: the
@@ -958,7 +1025,6 @@ function pendingStore(botId: number): PersonalAgentContextValue {
     itemVersion: 0,
     routineVersion: 0,
     needsOwner: false,
-    liveReplies: new Map(),
     dispatchById: new Map(),
     refetchDispatches: async () => {},
     quoted: new Map(),
@@ -975,6 +1041,13 @@ export const SWITCH_HOLD_MS = 1500
  *  the pointer rested on, is at once. */
 export const WARM_STORES = 3
 
+/** A store as a viewed assistant's hands it up: its value and its replies
+ *  in flight, together. */
+interface HeldStore {
+  value: PersonalAgentContextValue
+  live: LiveReplies
+}
+
 /** Holds a work assistant's store and hands it up; renders nothing. */
 function ViewedStore({
   botId,
@@ -982,11 +1055,14 @@ function ViewedStore({
   onGone,
 }: {
   botId: number
-  onValue: (v: { bot: number; value: PersonalAgentContextValue }) => void
+  onValue: (v: { bot: number; held: HeldStore }) => void
   onGone: (bot: number) => void
 }) {
-  const value = usePersonalAgentStore(botId)
-  useEffect(() => onValue({ bot: botId, value }), [botId, value, onValue])
+  const [value, live] = usePersonalAgentStore(botId)
+  useEffect(
+    () => onValue({ bot: botId, held: { value, live } }),
+    [botId, value, live, onValue]
+  )
   useEffect(() => () => onGone(botId), [botId, onGone])
   return null
 }
@@ -1022,12 +1098,13 @@ export function ViewedPersonalAgentProvider({
   enabled?: boolean
 }) {
   const primary = useContext(PersonalAgentContext)
-  const [stores, setStores] = useState<
-    ReadonlyMap<number, PersonalAgentContextValue>
-  >(() => new Map())
+  const primaryLive = useContext(LiveRepliesContext)
+  const [stores, setStores] = useState<ReadonlyMap<number, HeldStore>>(
+    () => new Map()
+  )
   const onValue = useCallback(
-    ({ bot, value }: { bot: number; value: PersonalAgentContextValue }) =>
-      setStores((held) => new Map(held).set(bot, value)),
+    ({ bot, held: store }: { bot: number; held: HeldStore }) =>
+      setStores((held) => new Map(held).set(bot, store)),
     []
   )
   const onGone = useCallback(
@@ -1067,8 +1144,11 @@ export function ViewedPersonalAgentProvider({
     setPicked(other)
     setGaveUp(null)
   }
-  const storeOf = (bot: number | null) =>
-    bot == null ? primary : (stores.get(bot) ?? null)
+  const heldOf = (bot: number | null): HeldStore | null =>
+    bot == null
+      ? primary && { value: primary, live: primaryLive }
+      : (stores.get(bot) ?? null)
+  const storeOf = (bot: number | null) => heldOf(bot)?.value ?? null
   const wanted = storeOf(other)
   if (shown !== other && (isReady(wanted) || gaveUp === other)) {
     setShown(other)
@@ -1079,10 +1159,10 @@ export function ViewedPersonalAgentProvider({
     const timer = window.setTimeout(() => setGaveUp(other), SWITCH_HOLD_MS)
     return () => window.clearTimeout(timer)
   }, [switching, other])
-  const held = switching ? storeOf(shown) : null
   // The store the page showed, as it is, while another is read: marking it
   // switching apart from it re-renders nothing that only reads the store.
-  const value = held ?? storeOf(other)
+  const shownStore = (switching ? heldOf(shown) : null) ?? heldOf(other)
+  const value = shownStore?.value ?? null
   const pending = useMemo(() => pendingStore(other ?? 0), [other])
   const switchState = useMemo<PersonalAgentSwitch>(
     () => (switching ? { switching: true, to: other } : NOT_SWITCHING),
@@ -1108,7 +1188,11 @@ export function ViewedPersonalAgentProvider({
       <PrefetchAssistantContext.Provider value={prefetch}>
         <PersonalAgentSwitchContext.Provider value={switchState}>
           <PersonalAgentContext.Provider value={value ?? pending}>
-            {children}
+            <LiveRepliesContext.Provider
+              value={shownStore?.live ?? NO_LIVE_REPLIES}
+            >
+              {children}
+            </LiveRepliesContext.Provider>
           </PersonalAgentContext.Provider>
         </PersonalAgentSwitchContext.Provider>
       </PrefetchAssistantContext.Provider>

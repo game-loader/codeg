@@ -95,7 +95,7 @@ describe("MarkdownDocumentPreview local images", () => {
     await waitFor(() =>
       expect(
         Array.from(container.querySelectorAll("img")).every((img) =>
-          img.getAttribute("src")?.startsWith("data:image/")
+          img.getAttribute("srcset")?.startsWith("data:image/")
         )
       ).toBe(true)
     )
@@ -107,13 +107,25 @@ describe("MarkdownDocumentPreview local images", () => {
       "/data/workspace/d.png",
     ])
     const srcs = Array.from(container.querySelectorAll("img")).map((img) =>
-      img.getAttribute("src")
+      img.getAttribute("srcset")
     )
     expect(srcs).toEqual([
       "data:image/svg+xml;base64,QUFB",
       "data:image/png;base64,QUFB",
       "data:image/svg+xml;base64,QUFB",
       "data:image/png;base64,QUFB",
+    ])
+    // The path as resolved stays in `src`, for a table's copy and download;
+    // the picture comes from `srcset`.
+    expect(
+      Array.from(container.querySelectorAll("img")).map((img) =>
+        img.getAttribute("src")
+      )
+    ).toEqual([
+      "/repo/docs/img/a.svg",
+      "/repo/docs/img/b.png",
+      "/repo/docs/c.svg",
+      "/data/workspace/d.png",
     ])
   })
 
@@ -124,7 +136,7 @@ describe("MarkdownDocumentPreview local images", () => {
     })
 
     await waitFor(() =>
-      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
         "data:image/svg+xml;base64,QUFB"
       )
     )
@@ -140,7 +152,7 @@ describe("MarkdownDocumentPreview local images", () => {
     const { container } = renderDocument("![logo](/assets/logo.png)")
 
     await waitFor(() =>
-      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
         "data:image/png;base64,QUFB"
       )
     )
@@ -157,7 +169,7 @@ describe("MarkdownDocumentPreview local images", () => {
     })
 
     await waitFor(() =>
-      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
         "data:image/svg+xml;base64,QUFB"
       )
     )
@@ -171,7 +183,7 @@ describe("MarkdownDocumentPreview local images", () => {
     )
 
     await waitFor(() =>
-      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
         "data:image/svg+xml;base64,QUFB"
       )
     )
@@ -205,7 +217,7 @@ describe("MarkdownDocumentPreview local images", () => {
     const { container } = renderDocument("![a](./100%.svg)")
 
     await waitFor(() =>
-      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
         "data:image/svg+xml;base64,QUFB"
       )
     )
@@ -223,7 +235,7 @@ describe("MarkdownDocumentPreview local images", () => {
     )
 
     await waitFor(() =>
-      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
         "data:image/svg+xml;base64,QUFB"
       )
     )
@@ -304,7 +316,7 @@ describe("MarkdownDocumentPreview local images", () => {
       )
 
       await waitFor(() =>
-        expect(container.querySelector("img")?.getAttribute("src")).toBe(
+        expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
           "data:image/png;base64,QUFB"
         )
       )
@@ -373,7 +385,7 @@ describe("MarkdownDocumentPreview local images", () => {
     )
 
     await waitFor(() =>
-      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
         "data:image/png;base64,QUFB"
       )
     )
@@ -395,7 +407,7 @@ describe("MarkdownDocumentPreview local images", () => {
     )
 
     await waitFor(() =>
-      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
         "data:image/png;base64,QUFB"
       )
     )
@@ -425,7 +437,7 @@ describe("MarkdownDocumentPreview local images", () => {
     )
 
     await waitFor(() =>
-      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      expect(container.querySelector("img")?.getAttribute("srcset")).toBe(
         "data:image/png;base64,QUFB"
       )
     )
@@ -449,6 +461,99 @@ describe("MarkdownDocumentPreview local images", () => {
 
     fireEvent.click(container.querySelector("a")!)
     expect(openFilePreview).toHaveBeenCalledWith("/repo/docs/guide.md")
+  })
+})
+
+describe("MarkdownDocumentPreview image source", () => {
+  it("draws the read image on a new element, never on the waiting one", async () => {
+    // React sets `srcset` before `src` when it creates an <img>, but in prop
+    // order when it updates one, and WebKit loads `src` as soon as it is set:
+    // updating the waiting element requested the path from the app's origin.
+    let finish!: (data: string) => void
+    mocks.readFileBase64.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve
+        })
+    )
+    const { container } = renderDocument("![a](./img/a.png)")
+    await waitFor(() => expect(mocks.readFileBase64).toHaveBeenCalled())
+    const waiting = container.querySelector("img")
+    expect(waiting).not.toHaveAttribute("src")
+    await act(async () => {
+      finish("QUFB")
+    })
+    const read = container.querySelector("img")
+    expect(read).not.toBe(waiting)
+    expect(read).toHaveAttribute("srcset", "data:image/png;base64,QUFB")
+    expect(read).toHaveAttribute("src", "/repo/docs/img/a.png")
+  })
+})
+
+describe("MarkdownDocumentPreview image change", () => {
+  function documentWith(content: string) {
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MarkdownDocumentPreview
+          content={content}
+          fileDir="/repo/docs"
+          previewRoot="/repo"
+          openFilePreview={() => {}}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("shows no picture under the next image's path until its own bytes are in", async () => {
+    // Held bare, the last image's bytes stayed up while the next one loaded,
+    // under the next path: a table copied one file beside another's picture.
+    mocks.readFileBase64.mockResolvedValueOnce("QUFB")
+    const view = render(documentWith("![shot](./a.png)"))
+    await waitFor(() =>
+      expect(view.container.querySelector("img")).toHaveAttribute(
+        "srcset",
+        "data:image/png;base64,QUFB"
+      )
+    )
+    let finish!: (data: string) => void
+    mocks.readFileBase64.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve
+        })
+    )
+    view.rerender(documentWith("![shot](./b.png)"))
+    await waitFor(() =>
+      expect(mocks.readFileBase64).toHaveBeenLastCalledWith("/repo/docs/b.png")
+    )
+    const waiting = view.container.querySelector("img")
+    expect(waiting).not.toHaveAttribute("srcset")
+    expect(waiting).not.toHaveAttribute("src")
+    await act(async () => {
+      finish("QkJC")
+    })
+    const read = view.container.querySelector("img")
+    expect(read).toHaveAttribute("srcset", "data:image/png;base64,QkJC")
+    expect(read).toHaveAttribute("src", "/repo/docs/b.png")
+  })
+
+  it("shows no picture, not the last one, when the next image cannot be read", async () => {
+    mocks.readFileBase64.mockResolvedValueOnce("QUFB")
+    const view = render(documentWith("![shot](./a.png)"))
+    await waitFor(() =>
+      expect(view.container.querySelector("img")).toHaveAttribute("srcset")
+    )
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    mocks.readFileBase64.mockRejectedValue(new Error("gone"))
+    try {
+      view.rerender(documentWith("![shot](./b.png)"))
+      await waitFor(() => expect(error).toHaveBeenCalled())
+      const img = view.container.querySelector("img")
+      expect(img).not.toHaveAttribute("srcset")
+      expect(img).not.toHaveAttribute("src")
+    } finally {
+      error.mockRestore()
+    }
   })
 })
 
@@ -483,7 +588,7 @@ describe("MarkdownDocumentPreview image preview", () => {
     const { rerender } = render(preview(first))
     await waitFor(() =>
       expect(screen.getByAltText("shot")).toHaveAttribute(
-        "src",
+        "srcset",
         "data:image/png;base64,QUFB"
       )
     )
@@ -495,7 +600,7 @@ describe("MarkdownDocumentPreview image preview", () => {
     expect(screen.queryByRole("dialog")).toBeNull()
     await act(async () => finish("QkJC"))
     expect(screen.getByAltText("shot")).toHaveAttribute(
-      "src",
+      "srcset",
       "data:image/png;base64,QkJC"
     )
     expect(firstRead).toHaveBeenCalledWith("/repo/docs/img/a.png")
@@ -508,7 +613,7 @@ describe("MarkdownDocumentPreview image preview", () => {
     const button = await screen.findByRole("button", { name: "diagram" })
     await waitFor(() =>
       expect(button.querySelector("img")).toHaveAttribute(
-        "src",
+        "srcset",
         "data:image/png;base64,QUFB"
       )
     )

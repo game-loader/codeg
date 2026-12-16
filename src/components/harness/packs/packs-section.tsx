@@ -25,6 +25,7 @@ import {
   Presentation,
   ChevronDown,
   ChevronUp,
+  Puzzle,
   Rocket,
   SearchX,
   TrendingUp,
@@ -84,8 +85,9 @@ import { getScienceIcon } from "@/lib/science-presentation"
 
 import { freeCopyId, freeId } from "@/lib/skills/ids"
 import type { SkillsFailure } from "@/lib/skills/errors"
-import type { SkillsModel } from "@/lib/skills/model"
+import { seenBy, type SkillsModel } from "@/lib/skills/model"
 import { cn } from "@/lib/utils"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   HARNESS_LIST_PAD_CLASS,
   HARNESS_LIST_PANE_CLASS,
@@ -141,6 +143,12 @@ const OFFICE_ICONS: Record<string, LucideIcon> = {
   BarChart3,
 }
 
+/** The UI pack's second skill, which teaches agents to write extensions
+ *  (`AUTHORING_SKILL_ID` in the backend's `commands/generative_ui.rs`). Its
+ *  row shows while "Experimental: Extensions" is on, or an agent still has
+ *  it. */
+const EXTENSION_AUTHORING_SKILL_ID = "codeg-extension-authoring"
+
 const ORDER: Record<HarnessPackTab, Record<string, number>> = {
   experts: {
     discovery: 1,
@@ -177,6 +185,8 @@ function usePackRows(
   const tScience = useTranslations("ScienceSettings")
   const tOffice = useTranslations("OfficeToolsSettings")
   const tUi = useTranslations("GenerativeUiSettings")
+  const tAuthoring = useTranslations("extensions.SK")
+  const extensionsOn = useExtensionsStore((state) => state.enabled)
   const [experts] = useHarnessSlot(EXPERTS_LIST)
   const [science] = useHarnessSlot(SCIENCE_LIST)
   const [office] = useHarnessSlot(OFFICE_LIST)
@@ -357,27 +367,49 @@ function usePackRows(
       const info = ui.data
       const nameTaken = info.conflict || model.nameTaken.has(info.id)
       const skill = nameTaken ? null : (store.get(info.id) ?? null)
-      return {
-        phase,
-        failure: null,
-        rows: [
-          {
-            id: info.id,
-            skill,
-            name: tUi("skillName"),
-            description: tUi("skillDescription"),
-            icon: LayoutDashboard,
-            category: "ui",
-            ready: skill !== null,
-            notReady: nameTaken
-              ? t("ui.nameTaken")
-              : skill
-                ? undefined
-                : t("notInStore"),
-            marks: nameTaken ? nameTakenMark : undefined,
-          },
-        ],
+      const rows: GridRow[] = [
+        {
+          id: info.id,
+          skill,
+          name: tUi("skillName"),
+          description: tUi("skillDescription"),
+          icon: LayoutDashboard,
+          category: "ui",
+          ready: skill !== null,
+          notReady: nameTaken
+            ? t("ui.nameTaken")
+            : skill
+              ? undefined
+              : t("notInStore"),
+          marks: nameTaken ? nameTakenMark : undefined,
+        },
+      ]
+      const id = EXTENSION_AUTHORING_SKILL_ID
+      const authoringTaken = model.nameTaken.has(id)
+      const authoring = authoringTaken ? null : (store.get(id) ?? null)
+      // While extensions are on — and, with them off, while some agent still
+      // has the skill, so that it can be switched off here.
+      if (
+        extensionsOn ||
+        (authoring !== null && seenBy(authoring).length > 0)
+      ) {
+        rows.push({
+          id,
+          skill: authoring,
+          name: tAuthoring("authoringSkill.name"),
+          description: tAuthoring("authoringSkill.description"),
+          icon: Puzzle,
+          category: "ui",
+          ready: authoring !== null,
+          notReady: authoringTaken
+            ? tAuthoring("authoringSkill.nameTaken")
+            : authoring
+              ? undefined
+              : t("notInStore"),
+          marks: authoringTaken ? nameTakenMark : undefined,
+        })
       }
+      return { phase, failure: null, rows }
     }
     return { rows: [], phase, failure: state.error }
   }, [
@@ -394,6 +426,8 @@ function usePackRows(
     tScience,
     tOffice,
     tUi,
+    tAuthoring,
+    extensionsOn,
     tGrid,
     providers,
     listingKnown,
@@ -413,7 +447,7 @@ function readPackContent(
     case "office":
       return slots.backend.main.officecliSkillReadContent(id)
     case "ui":
-      return slots.backend.main.generativeUiReadContent()
+      return slots.backend.main.generativeUiReadContent(id)
   }
 }
 
@@ -424,7 +458,7 @@ function PackSearch({ tab }: { tab: HarnessPackTab }) {
   const [views] = useHarnessSlot(PACKS_VIEW)
   const viewState = views[tab]
   if (tab === "ui") {
-    // One skill: nothing to search, and the row keeps its place.
+    // A skill or two: nothing to search, and the rows keep their place.
     return <div className="hidden flex-1 @3xl/packs:block" />
   }
   return (
@@ -487,6 +521,7 @@ function PackBody({
 }) {
   const t = useTranslations("Harness.packs")
   const tUi = useTranslations("GenerativeUiSettings")
+  const tAuthoring = useTranslations("extensions.SK")
   const tOffice = useTranslations("OfficeToolsSettings")
   const tExperts = useTranslations("ExpertsSettings")
   const tScience = useTranslations("ScienceSettings")
@@ -557,13 +592,27 @@ function PackBody({
       <OfficeCard />
     ) : tab === "ui" ? (
       <div className="space-y-2">
-        {rows[0] && !rows[0].ready && rows[0].notReady && (
-          <FailureNote role="status">{rows[0].notReady}</FailureNote>
+        {rows.map(
+          (item) =>
+            !item.ready &&
+            item.notReady && (
+              <FailureNote key={item.id} role="status">
+                {item.notReady}
+              </FailureNote>
+            )
         )}
         <p className="flex min-w-0 items-start gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
           <Info aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
           <span className="min-w-0">{tUi("usage")}</span>
         </p>
+        {rows.some((item) => item.id === EXTENSION_AUTHORING_SKILL_ID) && (
+          <p className="flex min-w-0 items-start gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            <Puzzle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0">
+              {tAuthoring("authoringSkill.usage")}
+            </span>
+          </p>
+        )}
       </div>
     ) : null
 

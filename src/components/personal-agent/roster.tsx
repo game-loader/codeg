@@ -42,6 +42,7 @@
 
 import {
   Fragment,
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -97,6 +98,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { useBackendApi } from "@/contexts/backend-client-context"
 import type { BackendApi } from "@/lib/backend/types"
+import { ShimmerLight } from "@/components/ui/shimmer-text"
 import { toErrorMessage } from "@/lib/app-error"
 import type { BotMade, RosterAct, RosterEntry } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -167,9 +169,22 @@ function dropGroupOf(key: string): DropGroup | null {
     : null
 }
 
-/** The clock, read fast only while it can change what is shown. */
-function useRosterNow(entries: readonly RosterEntry[] | null): number {
+/**
+ * The clock, read fast only while it can change what is shown — and taken
+ * only when it does: `shown(at)` is all the roster draws from the clock at
+ * `at`, and a tick that leaves it the same keeps the time held. Every row is
+ * drawn with the list, so a tick taken each second drew them all each second
+ * while one worked. New entries are checked against the clock at once.
+ */
+function useRosterNow(
+  entries: readonly RosterEntry[] | null,
+  shown: (at: number) => string
+): number {
   const [now, setNow] = useState(() => Date.now())
+  const shownRef = useRef(shown)
+  useEffect(() => {
+    shownRef.current = shown
+  })
   const fast = (entries ?? []).some(
     (e) =>
       e.live &&
@@ -178,12 +193,16 @@ function useRosterNow(entries: readonly RosterEntry[] | null): number {
         e.live.flash)
   )
   useEffect(() => {
-    const id = window.setInterval(
-      () => setNow(Date.now()),
-      fast ? TICK_FAST_MS : TICK_SLOW_MS
-    )
+    const tick = () => {
+      const at = Date.now()
+      setNow((held) =>
+        shownRef.current(at) === shownRef.current(held) ? held : at
+      )
+    }
+    tick()
+    const id = window.setInterval(tick, fast ? TICK_FAST_MS : TICK_SLOW_MS)
     return () => window.clearInterval(id)
-  }, [fast])
+  }, [fast, entries])
   return now
 }
 
@@ -228,11 +247,14 @@ export function rowLine(
   const needs = live.needs
   // A watched pull request to merge (7.4): the work it came from by name.
   if (live.attention === "needs_you" && needs?.kind === "mergeable") {
-    const work = live.work_on_hand.find((w) => w.ladder === "mergeable")
+    // Shown by its board task's number, as the board shows it.
+    const work = live.work_on_hand.find(
+      (w) => w.ladder === "mergeable" && w.work_task_id != null && !w.ignored
+    )
     return {
       text: work
         ? t("bots.roster.mergeable", {
-            id: work.dispatch_id,
+            id: work.work_task_id ?? 0,
             title: work.title,
           })
         : t("bots.roster.prReady", { text: needs.text }),
@@ -261,12 +283,14 @@ export function rowLine(
     }
   }
   // The piece of its work the owner most needs to know of next: one they
-  // can merge (8.5).
-  const ready = live.work_on_hand.find((w) => w.ladder === "mergeable")
+  // can merge (8.5) — not one they ignored as it stands.
+  const ready = live.work_on_hand.find(
+    (w) => w.ladder === "mergeable" && w.work_task_id != null && !w.ignored
+  )
   if (ready) {
     return {
       text: t("bots.roster.mergeable", {
-        id: ready.dispatch_id,
+        id: ready.work_task_id ?? 0,
         title: ready.title,
       }),
       tone: "ready",
@@ -274,13 +298,16 @@ export function rowLine(
   }
   // A pull request of its work that failed its checks, or conflicts.
   const red = live.work_on_hand.find(
-    (w) => w.ladder === "checks_failed" || w.ladder === "stuck"
+    (w) =>
+      (w.ladder === "checks_failed" || w.ladder === "stuck") &&
+      w.work_task_id != null &&
+      !w.ignored
   )
   if (red) {
     return {
       text: t(
         red.ladder === "stuck" ? "bots.roster.prStuck" : "bots.roster.prFailed",
-        { id: red.dispatch_id, title: red.title }
+        { id: red.work_task_id ?? 0, title: red.title }
       ),
       tone: "plain",
     }
@@ -290,12 +317,16 @@ export function rowLine(
   }
   // One waiting for its checks: how far they are.
   const checking = live.work_on_hand.find(
-    (w) => w.ladder === "waiting_checks" && w.pr && w.pr.total > 0
+    (w) =>
+      w.ladder === "waiting_checks" &&
+      w.pr &&
+      w.pr.total > 0 &&
+      w.work_task_id != null
   )
   if (checking?.pr) {
     return {
       text: t("bots.roster.prChecks", {
-        id: checking.dispatch_id,
+        id: checking.work_task_id ?? 0,
         passed: checking.pr.passed,
         total: checking.pr.total,
       }),
@@ -536,7 +567,9 @@ export function useRosterUpkeep(readOnly: boolean, focused = true) {
   }, [backendApi, clearFor, focused, readOnly])
 }
 
-export function PersonalAgentRoster({
+/** Memoized: what holds it (the sidebar, the page title's capsule) is drawn
+ *  again with stores the list does not read. */
+export const PersonalAgentRoster = memo(function PersonalAgentRoster({
   variant,
   readOnly,
   dialogs: heldDialogs,
@@ -592,8 +625,42 @@ export function PersonalAgentRoster({
   // The click a drag ends in is the drop's, not a click on the row.
   const swallowClick = useRef(false)
   const navRef = useRef<HTMLElement | null>(null)
-  const now = useRosterNow(entries)
   const list = useMemo(() => entries ?? [], [entries])
+  // Everything the rows draw from the clock: their faces, lines, times,
+  // hover cards' activity, and the order they sort in.
+  const shownAt = (at: number): string => {
+    const g = groupRoster(list, at, locale)
+    const order = [
+      g.pinned,
+      ...g.sections.map((x) => x.entries),
+      g.rest,
+      g.hidden,
+    ]
+      .map((l) => l.map((e) => e.id).join(","))
+      .join(";")
+    const rows = list.map((b) => {
+      const v = viewOf(b.live, at, b.roster?.unread_mark)
+      const line = v.stale ? null : rowLine(tt, b, v, at)
+      const time = b.live?.last_activity_at
+        ? rosterTime(b.live.last_activity_at, at, locale)
+        : ""
+      const doing =
+        b.live?.activity && v.busy ? activityText(tt, b.live.activity, at) : ""
+      return [
+        b.id,
+        v.look,
+        v.stale,
+        v.dot,
+        v.busy,
+        line?.tone,
+        line?.text,
+        time,
+        doing,
+      ].join("\u0001")
+    })
+    return `${order}|${rows.join("\u0002")}`
+  }
+  const now = useRosterNow(entries, shownAt)
 
   const currentId =
     viewBot ?? list.find((e) => e.kind === "primary")?.id ?? null
@@ -999,9 +1066,14 @@ export function PersonalAgentRoster({
         {line ? (
           <p
             data-pa-roster-line={line.tone}
-            className={cn("break-words", lineTone(line.tone))}
+            // As wide as its words: a busy line's light crosses its box.
+            className={cn(
+              "max-w-full self-start break-words",
+              lineTone(line.tone)
+            )}
           >
             {line.text}
+            {line.tone === "busy" ? <ShimmerLight text={line.text} /> : null}
           </p>
         ) : null}
         {view.stale ? (
@@ -1017,7 +1089,8 @@ export function PersonalAgentRoster({
             <ul className="flex flex-col gap-0.5">
               {live.work_on_hand.map((w) => (
                 <li key={w.dispatch_id} className="truncate">
-                  #{w.dispatch_id} {w.title}
+                  {w.work_task_id != null ? `#${w.work_task_id} ` : ""}
+                  {w.title}
                   <span className="text-muted-foreground">
                     {" · "}
                     {w.ladder === "waiting_checks" &&
@@ -1256,9 +1329,17 @@ export function PersonalAgentRoster({
           {shownLine ? (
             <span
               data-pa-roster-line={shownLine.tone}
-              className={cn("truncate text-xs", lineTone(shownLine.tone))}
+              // As wide as its words, not the row: a busy line's light
+              // crosses its box.
+              className={cn(
+                "max-w-full self-start truncate text-xs",
+                lineTone(shownLine.tone)
+              )}
             >
               {shownLine.text}
+              {shownLine.tone === "busy" ? (
+                <ShimmerLight text={shownLine.text} />
+              ) : null}
             </span>
           ) : null}
         </span>
@@ -1564,7 +1645,7 @@ export function PersonalAgentRoster({
         : null}
     </>
   )
-}
+})
 
 /** How near the edge of the list it scrolls in, the pointer dragging a
  *  row, by how much a step, and how often. */

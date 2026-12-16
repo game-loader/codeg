@@ -15,6 +15,7 @@ import { LabelWithHint } from "@/components/layout/label-with-hint"
  */
 export function SidebarNavButton({
   icon: Icon,
+  leading,
   label,
   onClick,
   active,
@@ -22,6 +23,7 @@ export function SidebarNavButton({
   trailing,
 }: {
   icon: LucideIcon
+  leading?: ReactNode
   label: string
   onClick: () => void
   active?: boolean
@@ -43,7 +45,9 @@ export function SidebarNavButton({
         active && "bg-sidebar-primary/8"
       )}
     >
-      <Icon className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground" />
+      {leading ?? (
+        <Icon className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground" />
+      )}
       {hint ? (
         <LabelWithHint label={label} hint={hint} />
       ) : (

@@ -12,7 +12,6 @@ import {
   useSidebarRosterDialogs,
   writeAssistantsCollapsed,
 } from "@/components/personal-agent/sidebar-assistants"
-import { BetaBadge } from "@/components/ui/beta-badge"
 import { useBackendEventScope } from "@/hooks/use-runtime-event-scope"
 
 /** Rendered in the shared sidebar with the focused workspace's providers. */
@@ -38,12 +37,7 @@ export function WorkspaceAssistantsSection() {
           writeAssistantsCollapsed(expanded, key)
           setExpanded(!expanded)
         }}
-        labelBadge={
-          <>
-            <BetaBadge />
-            {!expanded && <AssistantsSectionBadge />}
-          </>
-        }
+        labelBadge={!expanded && <AssistantsSectionBadge />}
         trailing={(className) => (
           <AssistantsSectionActions
             dialogs={dialogs.api}

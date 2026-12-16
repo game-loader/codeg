@@ -61,6 +61,7 @@ async function backend(key: string) {
   const runtime = createConversationRuntimeStore({
     getFolderConversation: api.getFolderConversation,
     getFolderConversationTurns: vi.fn(),
+    acpGetPromptOriginal: vi.fn(),
   })
   const tabs = createTabStore(api, storage, workspace, runtime)
   cleanups.push(() => {

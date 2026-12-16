@@ -24,6 +24,7 @@ fn begin(tracker: &mut TurnTracker) {
     apply(
         tracker,
         AcpEvent::UserMessage {
+            origin: None,
             message_id: "prompt".into(),
             blocks: vec![],
         },
@@ -39,6 +40,7 @@ fn reply() -> AcpEvent {
 
 fn done(reason: &str) -> AcpEvent {
     AcpEvent::TurnComplete {
+        origin: crate::acp::types::TurnCompletionOrigin::Prompt,
         session_id: "session".into(),
         stop_reason: reason.into(),
         agent_type: "codex".into(),
@@ -154,6 +156,7 @@ fn new_queued_turn_invalidates_earlier_completion_and_final_turn_can_notify() {
     apply(
         &mut tracker,
         AcpEvent::UserMessage {
+            origin: None,
             message_id: "queued".into(),
             blocks: vec![],
         },
@@ -175,6 +178,7 @@ fn lag_invalidates_old_completion_but_retains_identity_for_later_turns() {
     apply(
         &mut tracker,
         AcpEvent::UserMessage {
+            origin: None,
             message_id: "after-lag".into(),
             blocks: vec![],
         },
@@ -231,7 +235,8 @@ async fn admitted_prompts_pending_approval_and_background_work_suppress_delivery
 #[tokio::test]
 async fn subscriber_sends_only_last_reply_after_queued_turn_and_duplicate_events() {
     use crate::acp::internal_bus::EventBusMetrics;
-    use crate::web::event_bridge::{emit_with_state, WebEventBroadcaster};
+    use crate::acp::emit::emit_with_state;
+    use crate::web::event_bridge::WebEventBroadcaster;
     let db = crate::db::test_helpers::fresh_in_memory_db().await;
     let folder = crate::db::test_helpers::seed_folder(&db, "/tmp/bark-test").await;
     let conversation =
@@ -267,6 +272,7 @@ async fn subscriber_sends_only_last_reply_after_queued_turn_and_duplicate_events
             &state,
             &emitter,
             AcpEvent::UserMessage {
+                origin: None,
                 message_id: id.into(),
                 blocks: vec![],
             },

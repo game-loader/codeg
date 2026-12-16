@@ -18,6 +18,11 @@ import {
   AutomationsPageTitle,
 } from "@/components/automations/automations-page"
 import { CanvasPage, CanvasPageTitle } from "@/components/canvas/canvas-page"
+import {
+  ExtensionPage,
+  ExtensionPageTitle,
+} from "@/components/extensions/extension-page"
+import { ExtensionChromeActions } from "@/components/extensions/page-actions"
 import { ForgeChromeActions } from "@/components/forge/forge-chrome-actions"
 import { ForgePage, ForgePageTitle } from "@/components/forge/forge-page"
 import {
@@ -32,10 +37,16 @@ import {
 } from "@/components/harness/harness-page"
 import { TasksChromeActions } from "@/components/tasks/tasks-chrome-actions"
 import { TasksPage, TasksPageTitle } from "@/components/tasks/tasks-page"
+import { TokenUsageChromeActions } from "@/components/token-usage/token-usage-chrome-actions"
 import {
   TokenUsagePage,
   TokenUsagePageTitle,
 } from "@/components/token-usage/token-usage-page"
+import {
+  UsageLimitsChromeActions,
+  UsageLimitsPage,
+  UsageLimitsPageTitle,
+} from "@/components/usage-limits/usage-limits-page"
 
 /**
  * Registry of full-page routes that take over the main content region. The
@@ -50,10 +61,12 @@ const WORKBENCH_ROUTES: Partial<Record<WorkbenchRouteId, ComponentType>> = {
   tasks: TasksPage,
   forge: ForgePage,
   tokenUsage: TokenUsagePage,
+  usageLimits: UsageLimitsPage,
   canvas: CanvasPage,
   academic: AcademicPage,
   machines: MachinesPage,
   harness: HarnessPage,
+  extension: ExtensionPage,
 }
 
 /** Optional per-route content for the window-chrome strip above the page
@@ -65,10 +78,12 @@ const WORKBENCH_ROUTE_STRIPS: Partial<Record<WorkbenchRouteId, ComponentType>> =
     tasks: TasksPageTitle,
     forge: ForgePageTitle,
     tokenUsage: TokenUsagePageTitle,
+    usageLimits: UsageLimitsPageTitle,
     canvas: CanvasPageTitle,
     academic: AcademicPageTitle,
     machines: MachinesPageTitle,
     harness: HarnessPageTitle,
+    extension: ExtensionPageTitle,
   }
 
 /** What a chrome cluster hands its route's buttons: the host's own button
@@ -90,6 +105,9 @@ const WORKBENCH_ROUTE_CHROME_ACTIONS: Partial<
   forge: ForgeChromeActions,
   tasks: TasksChromeActions,
   harness: HarnessChromeActions,
+  tokenUsage: TokenUsageChromeActions,
+  usageLimits: UsageLimitsChromeActions,
+  extension: ExtensionChromeActions,
 }
 
 /**

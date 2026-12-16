@@ -30,6 +30,7 @@ import {
 } from "@/lib/harness-slots"
 import { useOptionalBackendClient } from "@/contexts/backend-client-context"
 import { harnessBackendFor } from "@/lib/harness/backend"
+import { useExtensionsStore } from "@/stores/extensions-store"
 
 /** What a request to open the page came to — see
  *  {@link HarnessViewContextValue.open}. */
@@ -43,7 +44,8 @@ export interface HarnessOpenOutcome {
 
 interface HarnessViewContextValue {
   /** False where the operator switched the catalog off (`CODEG_HARNESS=off`):
-   *  the page then has no Discover section. */
+   *  the page then has no Discover section — except, with extensions on, one
+   *  for their indexes, which says the official catalog is closed (D39). */
   discoverEnabled: boolean
   /** The sections this window offers, in display order. */
   sections: readonly HarnessSectionId[]
@@ -60,7 +62,10 @@ interface HarnessViewContextValue {
    * route provider, next to the other always-mounted view providers.
    *
    * With no request, or one for a section this window does not offer, the
-   * section stays where it was and nothing is parked.
+   * section stays where it was and nothing is parked. A request for Discover
+   * with the catalog switched off is one of those, also where extensions
+   * keep the section for their indexes: what it asks for (a catalog item,
+   * or the catalog) is not there.
    */
   open: (request?: HarnessOpenRequest) => HarnessOpenOutcome
   /** The target of the last `open`, until its section takes it. */
@@ -145,9 +150,15 @@ export function HarnessViewProvider({
     () => createHarnessSlotStore(harnessBackendFor(client)),
     [client]
   )
+  // "Experimental: Extensions": the Extensions section only while it is on.
+  const extensionsEnabled = useExtensionsStore((state) => state.enabled)
 
-  const sections = harnessSectionsFor(discoverEnabled)
-  const section = resolveHarnessSection(remembered, discoverEnabled)
+  const sections = harnessSectionsFor(discoverEnabled, extensionsEnabled)
+  const section = resolveHarnessSection(
+    remembered,
+    discoverEnabled,
+    extensionsEnabled
+  )
 
   const remember = useCallback((next: HarnessSectionId) => {
     rememberedRef.current = next
@@ -157,23 +168,30 @@ export function HarnessViewProvider({
 
   const setSection = useCallback(
     (next: HarnessSectionId) => {
-      if (!harnessSectionsFor(discoverEnabled).includes(next)) return
+      if (
+        !harnessSectionsFor(discoverEnabled, extensionsEnabled).includes(next)
+      )
+        return
       remember(next)
       setPendingTarget(null)
     },
-    [discoverEnabled, remember]
+    [discoverEnabled, extensionsEnabled, remember]
   )
 
   const open = useCallback(
     (request?: HarnessOpenRequest): HarnessOpenOutcome => {
       if (
         !request ||
-        !harnessSectionsFor(discoverEnabled).includes(request.section)
+        !harnessSectionsFor(discoverEnabled, extensionsEnabled).includes(
+          request.section
+        ) ||
+        (!discoverEnabled && request.section === "discover")
       ) {
         return {
           section: resolveHarnessSection(
             rememberedRef.current,
-            discoverEnabled
+            discoverEnabled,
+            extensionsEnabled
           ),
           targeted: false,
         }
@@ -185,7 +203,7 @@ export function HarnessViewProvider({
       setPendingTarget(target)
       return { section: request.section, targeted: target !== null }
     },
-    [discoverEnabled, remember]
+    [discoverEnabled, extensionsEnabled, remember]
   )
 
   const clearPendingTarget = useCallback((target: HarnessOpenTarget) => {
