@@ -293,7 +293,7 @@ function DropZone({
         type="button"
         variant="secondary"
         size="sm"
-        className="rounded-full px-4"
+        className="rounded-4xl px-4"
         disabled={disabled}
         onClick={() => fileRef.current?.click()}
         data-pa-face-pick-file
@@ -506,7 +506,7 @@ function Framer({
         <Button
           type="button"
           variant="secondary"
-          className="rounded-full"
+          className="rounded-4xl"
           onClick={onRestart}
           data-pa-face-restart
         >
@@ -514,7 +514,7 @@ function Framer({
         </Button>
         <Button
           type="button"
-          className="rounded-full"
+          className="rounded-4xl"
           disabled={disabled}
           onClick={onSet}
           data-pa-face-set

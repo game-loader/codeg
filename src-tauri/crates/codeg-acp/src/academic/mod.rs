@@ -45,6 +45,7 @@ pub struct AcademicRuntime {
     _ownership: std::fs::File,
 }
 
+#[codeg_macros::boxed_async]
 pub async fn initialize(
     db: AppDatabase,
     manager: ConnectionManager,
@@ -110,6 +111,7 @@ fn resolve_analysis_preferences(
 }
 
 impl AcademicRuntime {
+    #[codeg_macros::boxed_async]
     pub async fn settings(&self) -> Result<AcademicSettings, String> {
         let mut settings: AcademicSettings =
             match app_metadata_service::get_value(&self.db.conn, SETTINGS)
@@ -122,6 +124,7 @@ impl AcademicRuntime {
         settings.paired = bridge::token()?.is_some();
         Ok(settings)
     }
+    #[codeg_macros::boxed_async]
     pub async fn set_settings(
         &self,
         agent_type: String,
@@ -156,9 +159,11 @@ impl AcademicRuntime {
     async fn bridge(&self) -> Result<bridge::Bridge, String> {
         bridge::Bridge::new(&self.settings().await?)
     }
+    #[codeg_macros::boxed_async]
     pub async fn library(&self) -> Result<AcademicLibrary, String> {
         self.bridge().await?.library().await
     }
+    #[codeg_macros::boxed_async]
     pub async fn import(
         &self,
         identifier: String,
@@ -189,6 +194,7 @@ impl AcademicRuntime {
         );
         Ok(item)
     }
+    #[codeg_macros::boxed_async]
     pub async fn select(
         self: &Arc<Self>,
         item_key: String,
@@ -282,6 +288,7 @@ impl AcademicRuntime {
         self.changed(id);
         Ok(paper)
     }
+    #[codeg_macros::boxed_async]
     pub async fn prepare(
         self: &Arc<Self>,
         id: String,
@@ -431,6 +438,7 @@ impl AcademicRuntime {
         // Wake waiters even if a newer generation has already claimed this paper.
         completed.cancel();
     }
+    #[codeg_macros::boxed_async]
     pub async fn cancel(&self, id: &str) -> Result<(), String> {
         let connection = {
             let jobs = self.jobs.lock().await;
@@ -456,6 +464,7 @@ impl AcademicRuntime {
         }
         Ok(())
     }
+    #[codeg_macros::boxed_async]
     pub async fn open_target(&self, id: &str, without_code: bool) -> Result<OpenTarget, String> {
         let _guard = self.operations.lock().await;
         let mut paper = store::get(&self.db.conn, id).await?;
@@ -1039,12 +1048,12 @@ async fn clone_repository(
         .map_err(|e| format!("Could not launch git: {e}"))?;
     let result = tokio::select! {
         biased;
-        _ = token.cancelled() => { if let Some(pid) = child.id() { let _ = kill_tree::tokio::kill_tree(pid).await; } let _ = child.kill().await; Err("Preparation cancelled".to_string()) },
+        _ = token.cancelled() => { if let Some(pid) = child.id() { let _ = crate::process_tree::tokio::kill_tree(pid).await; } let _ = child.kill().await; Err("Preparation cancelled".to_string()) },
         result = tokio::time::timeout(Duration::from_secs(600), child.wait()) => match result {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(Ok(_)) => Err("Repository clone failed. The URL must name an accessible public HTTPS repository.".into()),
             Ok(Err(error)) => Err(format!("Repository clone failed: {error}")),
-            Err(_) => {if let Some(pid) = child.id() { let _ = kill_tree::tokio::kill_tree(pid).await; } let _ = child.kill().await; Err("Repository clone timed out after 10 minutes".into())},
+            Err(_) => {if let Some(pid) = child.id() { let _ = crate::process_tree::tokio::kill_tree(pid).await; } let _ = child.kill().await; Err("Repository clone timed out after 10 minutes".into())},
         }
     };
     if let Err(error) = result {

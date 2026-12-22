@@ -10,6 +10,9 @@ import {
   BackendStoresProvider,
   useBackendStores,
 } from "@/contexts/backend-stores-context"
+import { BackendClientProvider } from "@/contexts/backend-client-context"
+import { WorkspaceRuntimeVisibilityProvider } from "@/contexts/workspace-runtime-visibility-context"
+import { ConversationReadMarker } from "@/components/conversations/conversation-read-marker"
 import { createTabStore } from "@/stores/tab-store"
 import { commandLinkKey } from "@/stores/command-terminal-link-store"
 import { defaultBackendStoreStorage } from "@/stores/backend-store-storage"
@@ -166,6 +169,7 @@ function backend(key: BackendKey, name: string) {
     listAllFolderDetails: vi.fn(async () => [folder(name)]),
     listFolderGroups: vi.fn(async () => []),
     listAllConversations: vi.fn(async () => [summary(name)]),
+    markConversationRead: vi.fn(async () => {}),
     getGitHead: vi.fn(
       async (): Promise<GitHeadInfo> => ({
         is_repo: true,
@@ -246,6 +250,51 @@ describe("backend store factories", () => {
       stores.conversationRuntime
     )
     expect(stores.workspace).not.toBe(defaultBackendStores.workspace)
+  })
+
+  it("reports a visible turn only to its host even when conversation IDs collide", () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+    const a = backend("remote:1", "A")
+    const b = backend("remote:2", "B")
+    function marker(host: typeof a, visible: boolean) {
+      return (
+        <BackendClientProvider client={host.client}>
+          <BackendStoresProvider stores={host.stores}>
+            <WorkspaceRuntimeVisibilityProvider
+              value={{ managed: true, visible, focused: visible }}
+            >
+              <ConversationReadMarker conversationId={1} />
+            </WorkspaceRuntimeVisibilityProvider>
+          </BackendStoresProvider>
+        </BackendClientProvider>
+      )
+    }
+    try {
+      a.stores.workspace.setState({
+        conversations: [{ ...summary("A"), turn_ended_at: 20 }],
+      })
+      b.stores.workspace.setState({
+        conversations: [{ ...summary("B"), turn_ended_at: 10 }],
+      })
+      const view = render(
+        <>
+          {marker(a, true)}
+          {marker(b, false)}
+        </>
+      )
+      expect(a.api.markConversationRead).toHaveBeenCalledExactlyOnceWith(1, 20)
+      expect(b.api.markConversationRead).not.toHaveBeenCalled()
+      view.rerender(
+        <>
+          {marker(a, false)}
+          {marker(b, true)}
+        </>
+      )
+      expect(b.api.markConversationRead).toHaveBeenCalledExactlyOnceWith(1, 10)
+      expect(a.api.markConversationRead).toHaveBeenCalledTimes(1)
+    } finally {
+      focus.mockRestore()
+    }
   })
 
   it("isolates conversation/folder tombstones and the workspace-to-tab subscription for duplicate IDs", async () => {
@@ -346,16 +395,10 @@ describe("backend store factories", () => {
     expect(tabId).not.toBe(tabIdB)
     const releaseA = a.tabs.trackConversationView(tabId, "departing", -10)
     const releaseB = b.tabs.trackConversationView(tabIdB, "departing", -20)
-    expect(
-      a.tabs.reparentedViewRuntimeConversationId(a.tabs.getState(), tabId)
-    ).toBe(-10)
-    expect(
-      b.tabs.reparentedViewRuntimeConversationId(b.tabs.getState(), tabIdB)
-    ).toBe(-20)
+    expect(a.tabs.remountedViewRuntimeConversationId(tabId)).toBe(-10)
+    expect(b.tabs.remountedViewRuntimeConversationId(tabIdB)).toBe(-20)
     releaseA()
-    expect(
-      b.tabs.reparentedViewRuntimeConversationId(b.tabs.getState(), tabIdB)
-    ).toBe(-20)
+    expect(b.tabs.remountedViewRuntimeConversationId(tabIdB)).toBe(-20)
     releaseB()
     const activateA = vi.fn(),
       activateB = vi.fn()

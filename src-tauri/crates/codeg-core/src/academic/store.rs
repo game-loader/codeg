@@ -9,6 +9,7 @@ fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Sqlite, sql, values)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn get(conn: &DatabaseConnection, id: &str) -> Result<AcademicPaper, String> {
     let row = conn
         .query_one_raw(stmt(
@@ -88,6 +89,7 @@ async fn conversations(
 
 /// Idempotent but never reassigns an existing conversation to another paper.
 /// A transaction makes validation + binding a single durable operation before ACP dispatch.
+#[codeg_macros::boxed_async]
 pub async fn bind_conversation(
     conn: &DatabaseConnection,
     paper_id: &str,
@@ -158,6 +160,7 @@ pub(crate) async fn inherit_ask_paper_in(
     Ok(())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn conversation_paper(
     conn: &DatabaseConnection,
     id: i32,

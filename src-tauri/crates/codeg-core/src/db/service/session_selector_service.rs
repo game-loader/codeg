@@ -125,7 +125,7 @@ pub async fn resolve_connect_prefs<C: ConnectionTrait>(
         Some(sid) => match get(conn, agent_type, sid).await {
             Ok(stored) => stored,
             Err(e) => {
-                tracing::warn!(
+                tracing::warn!(target: "codeg_lib::db::service::session_selector_service",
                     "[ACP] reading stored selectors for {agent_type:?} session {sid} failed: {e}"
                 );
                 None

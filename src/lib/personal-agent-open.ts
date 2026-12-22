@@ -17,6 +17,8 @@ import { useCallback } from "react"
 
 import { useOptionalBackendClient } from "@/contexts/backend-client-context"
 import type { BackendClient } from "@/lib/backend/types"
+import { homeRoute } from "@/lib/mobile-ui"
+import { openAppPath } from "@/lib/relay/open-app-path"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import type { BotTab, SettingsPage } from "@/stores/personal-agent-ui-store"
 
@@ -118,8 +120,8 @@ export async function openPersonalAgentPage(
           } satisfies ChannelMessage)
         })
   if (!taken) {
-    window.open(
-      `/workspace?${PERSONAL_AGENT_OPEN_PARAM}=${encodeURIComponent(page)}`,
+    openAppPath(
+      `${homeRoute()}?${PERSONAL_AGENT_OPEN_PARAM}=${encodeURIComponent(page)}`,
       "_blank"
     )
   }

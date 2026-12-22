@@ -13,6 +13,8 @@ import {
   WorkspaceRuntimeVisibilityProvider,
   useWorkspaceRuntimeVisibility,
 } from "@/contexts/workspace-runtime-visibility-context"
+import { useGeometrySettleGuard } from "@/hooks/use-geometry-settle-guard"
+import { islandGapPx } from "@/lib/island-gap"
 import { scopePanelId } from "@/lib/backend/resource-identity"
 
 // Execute the real shell function with leaf content replaced. This keeps the
@@ -51,6 +53,11 @@ const code = ts.transpileModule(
 let sidebarOpen = true
 let restored = false
 const bindings = {
+  useIslandGap: () => ({ islandGap: "compact" }),
+  useZoomLevel: () => ({ zoomLevel: 100 }),
+  islandGapPx,
+  useGeometrySettleGuard,
+  Island: React.Fragment,
   useExtensionWorkspaceActionsWidth: () => 0,
   useExtensionWorkspaceActionsAuxOverhang: () => 0,
   useExtensionWorkspaceActionsAuxOverhangFor: () => 0,

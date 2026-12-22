@@ -1,9 +1,10 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useBackendApi } from "@/contexts/backend-client-context"
 import type { BackendApi } from "@/lib/backend/types"
 import { toErrorMessage } from "@/lib/app-error"
+import { MODEL_CONFIG_OPTION_ID } from "@/lib/model-config-groups"
 import type { AgentOptionsSnapshot, AgentType } from "@/lib/types"
 
 // Module-scope probe cache, isolated from the chat selectors (same approach as
@@ -18,11 +19,12 @@ interface CachedSnapshot {
   ts: number
 }
 
-// Keyed by (backend client, agent, folderPath, model): probes in different
-// folders can surface different folder/project-scoped slash commands or
+// Keyed by (backend client, agent, folderPath, applied values): the same agent probed in two
+// target folders can surface different folder/project-scoped slash commands or
 // options, so a folder switch must not return another folder's cached
 // snapshot — and an agent that derives one option's choices from another's
-// value (opencode lists `effort` per model) answers differently per model.
+// value (opencode lists `effort` per model, goose `model` per provider)
+// answers differently per value applied.
 // JSON.stringify is a collision-free composite key (and avoids a literal NUL
 // separator).
 const snapshotCache = new Map<string, CachedSnapshot>()
@@ -39,10 +41,21 @@ function rememberSnapshot(key: string, entry: CachedSnapshot): void {
   }
 }
 
+/** The values a probe applies, in one canonical spelling: sorted by id, so
+ *  the same values key one probe whichever order a host built them in. `null`
+ *  for none. */
+function appliedKey(applied: Record<string, string> | null): string | null {
+  if (!applied) return null
+  const entries = Object.entries(applied).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  )
+  return entries.length > 0 ? JSON.stringify(entries) : null
+}
+
 function cacheKey(
   agent: AgentType,
   folderPath: string | null,
-  model: string | null,
+  applied: string | null,
   backendApi: BackendApi
 ): string {
   let id = clientIds.get(backendApi)
@@ -50,16 +63,16 @@ function cacheKey(
     id = ++nextClientId
     clientIds.set(backendApi, id)
   }
-  return JSON.stringify([id, agent, folderPath ?? null, model])
+  return JSON.stringify([id, agent, folderPath ?? null, applied])
 }
 
 function readCache(
   agent: AgentType,
   folderPath: string | null,
-  model: string | null,
+  applied: string | null,
   backendApi: BackendApi
 ): AgentOptionsSnapshot | null {
-  const key = cacheKey(agent, folderPath, model, backendApi)
+  const key = cacheKey(agent, folderPath, applied, backendApi)
   const entry = snapshotCache.get(key)
   if (!entry) return null
   if (Date.now() - entry.ts > CACHE_TTL_MS) {
@@ -73,14 +86,17 @@ function readCache(
 function fetchOptions(
   agent: AgentType,
   folderPath: string | null,
-  model: string | null,
+  applied: string | null,
   backendApi: BackendApi
 ): Promise<AgentOptionsSnapshot> {
-  const key = cacheKey(agent, folderPath, model, backendApi)
+  const key = cacheKey(agent, folderPath, applied, backendApi)
   let promise = inflight.get(key)
   if (!promise) {
+    const values = applied
+      ? (Object.fromEntries(JSON.parse(applied)) as Record<string, string>)
+      : null
     promise = backendApi
-      .describeAgentOptions(agent, folderPath, model ? { model } : null)
+      .describeAgentOptions(agent, folderPath, values)
       .then((snapshot) => {
         if (inflight.get(key) === promise) {
           rememberSnapshot(key, { snapshot, ts: Date.now() })
@@ -117,6 +133,9 @@ export interface AgentOptionsState {
    *  the agent's answer (`null` when probed without one). Diverges from the
    *  host's selection for the same debounce window as `snapshotAgentType`. */
   snapshotModel: string | null
+  /** Every value the shown snapshot was probed for (`model` and the
+   *  `alsoApply` ids), as requested; `null` when probed without any. */
+  snapshotConfig: Readonly<Record<string, string>> | null
   /** Whether the shown snapshot was probed for the current (agent, folder,
    *  model). When false, its options belong to a previous selection and must
    *  not be offered for picking: a value chosen off them would land in the new
@@ -146,21 +165,33 @@ export function useAgentOptions(
    *  for editors whose agent-override section is collapsed. `ensure()` still
    *  probes on demand at save time. */
   enabled: boolean = true,
-  /** The host's current config selections — only `model` is consumed: the
-   *  probe applies it before snapshotting so agent-derived option lists
-   *  (opencode's per-model `effort`) match the selection. Changing it
-   *  re-probes; the snapshot cache is keyed by it. */
-  preferredConfigValues?: Record<string, string> | null
+  /** The host's current config selections — only `model` (and the
+   *  `alsoApply` ids) is consumed: the probe applies it before snapshotting so
+   *  agent-derived option lists (opencode's per-model `effort`) match the
+   *  selection. Changing it re-probes; the snapshot cache is keyed by it. */
+  preferredConfigValues?: Record<string, string> | null,
+  /** Further ids of `preferredConfigValues` to apply alongside `model`: the
+   *  options the model list itself hangs off (goose's `provider`, #1504). */
+  alsoApply: readonly string[] = []
 ): AgentOptionsState {
   const backendApi = useBackendApi()
-  const preferredModel = preferredConfigValues?.model ?? null
+  const applied = appliedKey(
+    preferredConfigValues
+      ? Object.fromEntries(
+          [MODEL_CONFIG_OPTION_ID, ...alsoApply].flatMap((id) => {
+            const value = preferredConfigValues[id]
+            return value ? [[id, value]] : []
+          })
+        )
+      : null
+  )
   // Snapshot and its provenance live in ONE state value so they can never be
   // rendered out of step — see `snapshotAgentType`.
   const [loaded, setLoaded] = useState<{
     backendApi: BackendApi
     agent: AgentType
     folder: string | null
-    model: string | null
+    applied: string | null
     snapshot: AgentOptionsSnapshot
   } | null>(null)
   const [loading, setLoading] = useState(false)
@@ -171,21 +202,21 @@ export function useAgentOptions(
     (
       agent: AgentType,
       folder: string | null,
-      model: string | null,
+      applied: string | null,
       force: boolean
     ) => {
       // Bump FIRST so a cache hit also invalidates any still-in-flight probe for a
       // previously-selected (agent, folder, model) — otherwise that slow probe's
       // late result would overwrite the snapshot for the now-current one.
       const id = ++reqRef.current
-      const key = cacheKey(agent, folder, model, backendApi)
+      const key = cacheKey(agent, folder, applied, backendApi)
       if (force) {
         snapshotCache.delete(key)
         inflight.delete(key)
       } else {
-        const cached = readCache(agent, folder, model, backendApi)
+        const cached = readCache(agent, folder, applied, backendApi)
         if (cached) {
-          setLoaded({ backendApi, agent, folder, model, snapshot: cached })
+          setLoaded({ backendApi, agent, folder, applied, snapshot: cached })
           setError(null)
           setLoading(false)
           return
@@ -194,10 +225,10 @@ export function useAgentOptions(
       setLoading(true)
       setError(null)
       setLoaded(null)
-      fetchOptions(agent, folder, model, backendApi)
+      fetchOptions(agent, folder, applied, backendApi)
         .then((fresh) => {
           if (reqRef.current !== id) return
-          setLoaded({ backendApi, agent, folder, model, snapshot: fresh })
+          setLoaded({ backendApi, agent, folder, applied, snapshot: fresh })
           setLoading(false)
         })
         .catch((e) => {
@@ -217,17 +248,17 @@ export function useAgentOptions(
     // Debounce so switching agents/folders/models quickly doesn't fire a probe
     // (CLI spawn) per click; the last (agent, folder, model) landed on wins.
     const handle = window.setTimeout(() => {
-      void load(agentType, folderPath, preferredModel, false)
+      void load(agentType, folderPath, applied, false)
     }, 250)
     return () => {
       window.clearTimeout(handle)
       reqRef.current += 1
     }
-  }, [agentType, folderPath, preferredModel, load, enabled])
+  }, [agentType, folderPath, applied, load, enabled])
 
   const reload = useCallback(
-    () => load(agentType, folderPath, preferredModel, true),
-    [agentType, folderPath, preferredModel, load]
+    () => load(agentType, folderPath, applied, true),
+    [agentType, folderPath, applied, load]
   )
 
   const ensure = useCallback(async (): Promise<AgentOptionsSnapshot | null> => {
@@ -237,7 +268,7 @@ export function useAgentOptions(
     // pin the wrong agent's/folder's/model's defaults into the save. The module
     // cache + inflight map are keyed by (agent, folder, model), so a hit is
     // instant and a switch rides the effect's in-flight probe (no double spawn).
-    const cached = readCache(agentType, folderPath, preferredModel, backendApi)
+    const cached = readCache(agentType, folderPath, applied, backendApi)
     if (cached) return cached
     // Bound the wait so a wedged probe degrades to "save with raw overrides"
     // rather than hanging the save.
@@ -247,7 +278,7 @@ export function useAgentOptions(
     })
     try {
       return await Promise.race([
-        fetchOptions(agentType, folderPath, preferredModel, backendApi).catch(
+        fetchOptions(agentType, folderPath, applied, backendApi).catch(
           () => null
         ),
         timeout,
@@ -255,18 +286,31 @@ export function useAgentOptions(
     } finally {
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [agentType, folderPath, preferredModel, backendApi])
+  }, [agentType, folderPath, applied, backendApi])
 
   const visible = loaded?.backendApi === backendApi ? loaded : null
+  const loadedApplied = visible?.applied ?? null
+  const snapshotConfig = useMemo(
+    () =>
+      loadedApplied
+        ? (Object.fromEntries(JSON.parse(loadedApplied)) as Record<
+            string,
+            string
+          >)
+        : null,
+    [loadedApplied]
+  )
+
   return {
     snapshot: visible?.snapshot ?? null,
     snapshotAgentType: visible?.agent ?? null,
-    snapshotModel: visible?.model ?? null,
+    snapshotModel: snapshotConfig?.[MODEL_CONFIG_OPTION_ID] ?? null,
+    snapshotConfig,
     current:
       visible !== null &&
       visible.agent === agentType &&
       visible.folder === (folderPath ?? null) &&
-      visible.model === preferredModel,
+      visible.applied === applied,
     loading,
     error,
     reload,

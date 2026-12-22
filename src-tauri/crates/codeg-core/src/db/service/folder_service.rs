@@ -92,6 +92,7 @@ pub async fn get_folder_by_id(
 }
 
 /// Bounded catalog lookup: never scan the folder catalog or include chat/deleted rows.
+#[codeg_macros::boxed_async]
 pub async fn repository_project_paths(
     conn: &DatabaseConnection,
     folder_ids: &[i32],

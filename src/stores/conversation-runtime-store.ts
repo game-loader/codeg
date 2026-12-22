@@ -737,6 +737,26 @@ export function sessionHoldsActiveTurns(
   )
 }
 
+/**
+ * The session holds nothing but a streaming reply: no turn sent from this view
+ * (`localTurns` / `optimisticTurns`) and no send awaiting persistence. That is
+ * the shape a session takes when it is dropped and recreated by the next live
+ * batch while a turn runs. A reload of it must keep the reply unless the turn
+ * has since finished: the prompt may not be on disk yet, in which case the
+ * detail carries no in-flight marker and a settled load would clear the reply.
+ */
+export function sessionHoldsOnlyLiveReply(
+  session: ConversationRuntimeSession | null | undefined
+): boolean {
+  return (
+    session != null &&
+    session.liveMessage !== null &&
+    session.syncState === "idle" &&
+    session.localTurns.length === 0 &&
+    session.optimisticTurns.length === 0
+  )
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // Store wiring
 // ─────────────────────────────────────────────────────────────────────────
@@ -748,7 +768,10 @@ export interface RuntimeActions {
    *  place, such as the send after an edited message's rewind. */
   refetchDetail: (
     conversationId: number,
-    options?: { preserveLive?: boolean; dropLiveTurnIds?: string[] }
+    options?: {
+      preserveLive?: boolean | (() => boolean)
+      dropLiveTurnIds?: string[]
+    }
   ) => Promise<void>
   /**
    * Load one page of older history above the current window and prepend it
@@ -5483,7 +5506,10 @@ export function createConversationRuntimeStore(
 
       const refetchDetail = (
         conversationId: number,
-        options?: { preserveLive?: boolean; dropLiveTurnIds?: string[] }
+        options?: {
+          preserveLive?: boolean | (() => boolean)
+          dropLiveTurnIds?: string[]
+        }
       ): Promise<void> => {
         // The session key is not always a fetchable DB id: a conversation started
         // as a new-chat draft keeps its virtual (negative) key for the tab's whole
@@ -5504,7 +5530,10 @@ export function createConversationRuntimeStore(
               type: "FETCH_DETAIL_SUCCESS",
               conversationId,
               detail,
-              preserveLive: options?.preserveLive ?? false,
+              preserveLive:
+                typeof options?.preserveLive === "function"
+                  ? options.preserveLive()
+                  : (options?.preserveLive ?? false),
               dropLiveTurnIds: options?.dropLiveTurnIds,
             })
           })
@@ -6494,6 +6523,7 @@ export function createConversationRuntimeStore(
     applyLateToolCallReports,
     parseHoldsTheLatestRound,
     sessionHoldsActiveTurns,
+    sessionHoldsOnlyLiveReply,
     getRuntimeSession,
     releaseRuntimeSession,
     claimRuntimeSession,

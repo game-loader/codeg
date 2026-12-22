@@ -119,27 +119,36 @@ fn read_tokens_at_checked(
     }
 }
 
+/// Held across every read-modify-write of the store in this process. Each
+/// write is atomic, but two changes that both read before either wrote would
+/// otherwise each write back a map without the other's entry: callers run on
+/// `spawn_blocking` threads in parallel, and losing an entry such as the relay
+/// identity means every paired device has to pair again.
 #[cfg(not(feature = "tauri-runtime"))]
-fn update_tokens(
-    update: impl FnOnce(&mut std::collections::HashMap<String, String>),
-) -> Result<(), String> {
-    update_tokens_at(&tokens_file_path(), update)
-}
+static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Applies `change` to the store at `path` under [`STORE_LOCK`]. A store that
+/// cannot be read (I/O error, corrupt JSON) is left alone and the change
+/// refused: writing back a map without its other entries would delete every
+/// other token.
 #[cfg(not(feature = "tauri-runtime"))]
 fn update_tokens_at(
     path: &std::path::Path,
-    update: impl FnOnce(&mut std::collections::HashMap<String, String>),
+    change: impl FnOnce(&mut std::collections::HashMap<String, String>),
 ) -> Result<(), String> {
-    // All token/secret writers share this lock: atomic rename alone does not
-    // prevent one read/modify/write cycle from replacing another's changes.
-    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = WRITE_LOCK
+    let _guard = STORE_LOCK
         .lock()
-        .map_err(|_| "token store write lock unavailable".to_string())?;
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut tokens = read_tokens_at_checked(path)?;
-    update(&mut tokens);
+    change(&mut tokens);
     write_tokens_at(path, &tokens)
+}
+
+#[cfg(not(feature = "tauri-runtime"))]
+fn update_tokens(
+    change: impl FnOnce(&mut std::collections::HashMap<String, String>),
+) -> Result<(), String> {
+    update_tokens_at(&tokens_file_path(), change)
 }
 
 /// Persist the token map without ever exposing a wide-permission file, even
@@ -315,9 +324,7 @@ pub fn set_secret(name: &str, value: &str) -> Result<(), String> {
     set_secret_at(&tokens_file_path(), name, value)
 }
 
-/// [`set_secret`] against the store at `path`. A store that cannot be read
-/// (I/O error, corrupt JSON) is left alone and the write refused: writing
-/// back a map without its other entries would delete every other token.
+/// [`set_secret`] against the store at `path`; see [`update_tokens_at`].
 #[cfg(not(feature = "tauri-runtime"))]
 fn set_secret_at(path: &std::path::Path, name: &str, value: &str) -> Result<(), String> {
     update_tokens_at(path, |tokens| {
@@ -594,5 +601,43 @@ mod tests {
         let tokens = read_tokens_at_checked(&path).expect("readable");
         assert_eq!(tokens.get("github-token:a").map(String::as_str), Some("s1"));
         assert!(!tokens.contains_key(&secret_key("ext")));
+    }
+
+    /// Parallel writers each keep their entry: every read-modify-write runs
+    /// under the store lock, so none writes back a map read before another's
+    /// change landed.
+    #[test]
+    fn test_parallel_secret_writes_lose_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("tokens.json");
+        set_secret_at(&path, "relay-identity", "keep-me").expect("seed");
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for round in 0..8 {
+                        let name = format!("t{i}-{round}");
+                        set_secret_at(&path, &name, "v").expect("set");
+                        if round % 2 == 1 {
+                            delete_secret_at(&path, &name).expect("delete");
+                        }
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("writer");
+        }
+        let tokens = read_tokens_at_checked(&path).expect("readable");
+        assert_eq!(
+            tokens.get(&secret_key("relay-identity")).map(String::as_str),
+            Some("keep-me")
+        );
+        for i in 0..16 {
+            for round in 0..8 {
+                let present = tokens.contains_key(&secret_key(&format!("t{i}-{round}")));
+                assert_eq!(present, round % 2 == 0, "t{i}-{round}");
+            }
+        }
     }
 }

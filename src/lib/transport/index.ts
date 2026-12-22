@@ -2,7 +2,13 @@ import { detectEnvironment } from "./detect"
 import type { RemoteTransportConfig, Transport } from "./types"
 import { REMOTE_CONFIGURATION_CHANGED_MESSAGE } from "./remote-errors"
 
-export type { RemoteTransportConfig, Transport, UnsubscribeFn } from "./types"
+export type {
+  CallOptions,
+  RemoteTransportConfig,
+  Transport,
+  UnsubscribeFn,
+} from "./types"
+export { AUTH_TOKEN_REJECTED_DETAIL } from "./types"
 
 let _shellTransport: Transport | null = null
 let _remoteTransport: Transport | null = null

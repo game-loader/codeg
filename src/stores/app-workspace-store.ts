@@ -1,3 +1,4 @@
+import { withLaterReadState } from "@/lib/conversation-read"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 
 import { toErrorMessage } from "@/lib/app-error"
@@ -49,6 +50,7 @@ export interface AppWorkspaceStoreState {
 
   conversations: DbConversationSummary[]
   conversationsLoading: boolean
+  conversationsHydrated: boolean
   conversationsError: string | null
 
   /**
@@ -90,6 +92,7 @@ export interface AppWorkspaceStoreState {
       Pick<DbConversationSummary, "status" | "title" | "pinned_at" | "tag_ids">
     >
   ) => void
+  applyConversationRead: (id: number, readThroughAt: number) => void
   applyConversationUpsert: (summary: DbConversationSummary) => void
   applyConversationRemove: (id: number) => void
   getBranch: (folderId: number) => string | null | undefined
@@ -369,6 +372,7 @@ export function createAppWorkspaceStore(
 
       conversations: [],
       conversationsLoading: true,
+      conversationsHydrated: false,
       conversationsError: null,
 
       branches: new Map(),
@@ -450,10 +454,17 @@ export function createAppWorkspaceStore(
           const list = await listAllConversations()
           scope.assertCurrent(operationEpoch)
           if (!scope.active(operationEpoch)) return
+          // Fetched before it lands: a `read` change (or an upsert) applied in
+          // between may be newer than the list — read state never moves back.
+          const held = new Map(get().conversations.map((c) => [c.id, c]))
+          const merged = list
+            .filter((c) => !deletedIds.has(c.id))
+            .map((row) => {
+              const prev = held.get(row.id)
+              return prev ? withLaterReadState(prev, row) : row
+            })
           set({
-            ...withConversations(
-              list.filter((conversation) => !deletedIds.has(conversation.id))
-            ),
+            ...withConversations(merged),
             conversationsError: null,
           })
         } catch (err) {
@@ -463,11 +474,30 @@ export function createAppWorkspaceStore(
           set({ conversationsError: toErrorMessage(err) })
         } finally {
           if (!scope.active(operationEpoch)) return
-          set({ conversationsLoading: false })
+          set({ conversationsLoading: false, conversationsHydrated: true })
         }
       },
 
       getFolder: (id) => get().allFolders.find((f) => f.id === id),
+
+      applyConversationRead: (id, readThroughAt) => {
+        const prev = get().conversations
+        const idx = prev.findIndex((c) => c.id === id)
+        if (idx < 0) return
+        const cur = prev[idx]
+        // Forward only: a read change that arrives after a newer one, or after
+        // a full refresh already carried it, changes nothing.
+        if (
+          cur.read_through_at != null &&
+          cur.read_through_at >= readThroughAt
+        ) {
+          return
+        }
+        const next = prev.slice()
+        next[idx] = { ...cur, read_through_at: readThroughAt }
+        // In place, not a stat input: `stats` stays (see below).
+        set({ conversations: next })
+      },
 
       updateConversationLocal: (id, patch) => {
         const prev = get().conversations
@@ -526,7 +556,7 @@ export function createAppWorkspaceStore(
           return
         }
         const next = prev.slice()
-        next[idx] = summary
+        next[idx] = withLaterReadState(prev[idx], summary)
         set(withConversations(next))
       },
 

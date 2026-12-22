@@ -1,3 +1,14 @@
+import type { CallOptions } from "./transport/types"
+import { isRelayEmbedded } from "./relay/embedded"
+import { shellUpload, type ShellUploadRequest } from "./relay/shell-upload"
+import { openAppPath, opensAppPagesInPlace } from "./relay/open-app-path"
+import { openInMobileSettings } from "./mobile-settings-opener"
+import type {
+  SrnAccountState,
+  SrnAccountSummary,
+  SrnCheckTrigger,
+  SrnSignOutResult,
+} from "./srn-account/types"
 import {
   admittedOrThrow,
   feedbackItemOrThrow,
@@ -218,6 +229,7 @@ import type {
   WorktreeResolution,
   GitWorktreeRemoval,
   DbConversationSummary,
+  InboxSummary,
   MoveConversationsResult,
   ImportResult,
   ImportSelectedResult,
@@ -786,8 +798,7 @@ export type SettingsSection =
   | "version-control"
   | "shortcuts"
   | "system"
-  // Desktop only: the web nav has no Web service page.
-  | "web-service"
+  | "remote-access"
 
 interface OpenSettingsWindowOptions {
   agentType?: AgentType | null
@@ -969,10 +980,16 @@ export const WEB_SERVICE_STATUS_CHANGED_EVENT = "web-service://status-changed"
 export interface WebServiceConfig {
   token: string | null
   port: number | null
-  autoStart: boolean
+  /** Read only: direct access was left on, so it reopens when Codeg
+   *  starts. The backend records it on every start and stop and ignores it
+   *  on update (see {@link WebServiceConfigUpdate}). */
+  readonly autoStart: boolean
   /** Saved bind host; `null`/absent means never chosen (the default). */
   host?: WebServiceHost | null
 }
+
+/** Direct access is switched separately from saving its configuration. */
+export type WebServiceConfigUpdate = Omit<WebServiceConfig, "autoStart">
 
 export type WebServicePortState = "free" | "occupied" | "unknown"
 
@@ -982,6 +999,11 @@ export interface WebServicePortProbe {
 }
 
 // ─── Delegation settings ───────────────────────────────────────────────
+
+export interface SrnInstanceLogin {
+  /** SpaceRing's authorization page, for this page to open. */
+  authorizeUrl: string
+}
 
 export interface DelegationSettings {
   enabled: boolean
@@ -3644,6 +3666,13 @@ export function createBackendApi(binding: BackendApiBinding) {
   ): Promise<void> {
     if (remoteConnectionId !== null)
       name = `remote-${remoteConnectionId}-${name}`
+    // Inside the relay Shell the page replaces the app in the Shell's frame:
+    // nothing to reserve, and no popup to be blocked.
+    if (opensAppPagesInPlace()) {
+      const { path } = await resolvePath()
+      openAppPath(path, name)
+      return
+    }
     const win = window.open("", name)
     if (!win) {
       throw new Error(
@@ -4151,6 +4180,9 @@ export function createBackendApi(binding: BackendApiBinding) {
         ...(configRevision ? { configRevision } : {}),
       })
     }
+    // The phone UI has no Settings window: its Settings tab opens the page.
+    const agentType = options?.agentType ?? null
+    if (openInMobileSettings({ section: section ?? null, agentType })) return
     // Web mode: open in new window
     return openAppWindow(`settings-${section ?? "general"}`, () =>
       transport.call<{ path: string }>("open_settings_window", {
@@ -4190,7 +4222,7 @@ export function createBackendApi(binding: BackendApiBinding) {
       })
     }
     if (typeof window !== "undefined") {
-      window.open("/project-boot", "project-boot")
+      openAppPath("/project-boot", "project-boot")
     }
   }
 
@@ -4385,6 +4417,24 @@ export function createBackendApi(binding: BackendApiBinding) {
     return transport.call("update_conversation_pinned", {
       conversationId,
       pinned,
+    })
+  }
+
+  /** The phone UI's inbox, as `inbox://changed` publishes it. */
+  async function getInboxSummary(): Promise<InboxSummary> {
+    return transport.call("get_inbox_summary")
+  }
+
+  /** The user saw the turn that ended at `seenTurnEndedAt` (the summary's
+   *  `turn_ended_at` as shown): move the read watermark up to it. A late or
+   *  repeated report is a no-op; a move is broadcast as a `read` change. */
+  async function markConversationRead(
+    conversationId: number,
+    seenTurnEndedAt: number
+  ): Promise<void> {
+    return transport.call("mark_conversation_read", {
+      conversationId,
+      seenTurnEndedAt,
     })
   }
 
@@ -5066,6 +5116,27 @@ export function createBackendApi(binding: BackendApiBinding) {
     }
   }
 
+  // An upload handed to the relay Shell (see `shellUpload`), its answer read the
+  // way the direct upload reads its own: a 401 raises the same dialog, another
+  // failure throws the backend's error body, success parses as JSON.
+  async function relayUploadJson<T>(request: ShellUploadRequest): Promise<T> {
+    const res = await shellUpload(request)
+    if (res.status === 401) {
+      onUnauthorized?.(unauthorizedSource(res.headers.get("www-authenticate")))
+      throw new Error("Unauthorized")
+    }
+    if (res.status < 200 || res.status >= 300) {
+      let err: unknown
+      try {
+        err = JSON.parse(res.body) as unknown
+      } catch {
+        err = { code: "network_error", message: `HTTP ${res.status}` }
+      }
+      throw err
+    }
+    return JSON.parse(res.body) as T
+  }
+
   async function uploadAttachment(
     file: File,
     sessionId?: string | null,
@@ -5116,6 +5187,17 @@ export function createBackendApi(binding: BackendApiBinding) {
           dataBase64: arrayBufferToBase64(buf),
         }
       )
+    }
+
+    if (isRelayEmbedded()) {
+      // Inside the relay Shell: the Shell streams the file through its tunnel.
+      // The backend takes `session_id` before or after the file.
+      return relayUploadJson<UploadAttachmentResult>({
+        path: "/api/upload_attachment",
+        fields: sessionId ? [["session_id", sessionId]] : [],
+        files: [{ field: "file", file }],
+        onProgress: progress?.onProgress,
+      })
     }
 
     // XHR rather than fetch so the composer gets byte-level progress.
@@ -5285,6 +5367,23 @@ export function createBackendApi(binding: BackendApiBinding) {
       throw new Error(
         "uploadWorkspaceFile requires browser File input; use uploadWorkspaceLocalPathsToRemote in remote desktop mode"
       )
+    }
+
+    if (isRelayEmbedded()) {
+      // Inside the relay Shell: the Shell streams the file through its tunnel,
+      // text fields first as the backend needs them.
+      const fields: [string, string][] = [
+        ["root_path", args.rootPath],
+        ["target_path", args.targetPath],
+      ]
+      if (args.relativePath) fields.push(["relative_path", args.relativePath])
+      return relayUploadJson<UploadWorkspaceFileResult>({
+        path: "/api/upload_workspace_file",
+        fields,
+        files: [{ field: "file", file: args.file }],
+        onProgress: args.onProgress,
+        signal: args.signal,
+      })
     }
 
     return new Promise<UploadWorkspaceFileResult>((resolve, reject) => {
@@ -5979,7 +6078,7 @@ export function createBackendApi(binding: BackendApiBinding) {
   }
 
   async function updateWebServiceConfig(
-    config: WebServiceConfig
+    config: WebServiceConfigUpdate
   ): Promise<WebServiceConfig> {
     return transport.call("update_web_service_config", { config })
   }
@@ -6193,6 +6292,93 @@ export function createBackendApi(binding: BackendApiBinding) {
     params: ProviderModelsRequest
   ): Promise<ProviderModelList> {
     return transport.call("list_provider_models", { params })
+  }
+
+  // ─── SpaceRing account (this Codeg's own) ───────────────────────────────
+  // The account of the Codeg this window talks to — the desktop app's, or a
+  // codeg-server's — which SpaceRing's hosted relay uses. Not Codeg Web's
+  // per-browser sign-in (`lib/srn-account/web-source.ts`). The same commands
+  // answer as Tauri commands and as `POST /api/<name>`; a relay refuses them.
+
+  /** The account as it is (`loading` until the token store has been read). */
+  async function getSrnInstanceAccount(): Promise<SrnAccountState> {
+    return transport.call("srn_account")
+  }
+
+  /** Checks the account with SpaceRing; `user` is the person's "check
+   *  again", which is not throttled. */
+  async function checkSrnInstanceOnline(
+    trigger: SrnCheckTrigger = "user"
+  ): Promise<SrnAccountState> {
+    return transport.call("srn_check_online", { trigger })
+  }
+
+  /** Who is signed in, and where this page may manage the account
+   *  (`manage`) — the one account route a relay lets through. No
+   *  authorization page, no scopes, no problem: the phone UI's account card
+   *  reads it. */
+  async function srnAccountSummary(): Promise<SrnAccountSummary> {
+    return transport.call("srn_account_summary")
+  }
+
+  /** Ends the sign-in waiting for the browser, if any. `options`: a typed
+   *  access token confirming it (a device token is refused). */
+  async function cancelSrnInstanceSignIn(
+    options?: CallOptions
+  ): Promise<SrnAccountState> {
+    return transport.call("srn_cancel_sign_in", undefined, options)
+  }
+
+  /** Signs out. `expectedSrn`: the account shown — nothing happens if another
+   *  one is signed in by then. `options`: a typed access token confirming it
+   *  (a device token is refused). */
+  async function signOutSrnInstance(
+    expectedSrn?: number,
+    options?: CallOptions
+  ): Promise<SrnSignOutResult> {
+    return transport.call(
+      "srn_sign_out",
+      {
+        expectedSrn,
+        locale: getCurrentEffectiveAppLocale(),
+      },
+      options
+    )
+  }
+
+  /** Desktop: starts a sign-in in the system browser (loopback return). */
+  async function signInSrnInstanceOnDesktop(): Promise<SrnAccountState> {
+    return transport.call("srn_sign_in", {
+      locale: getCurrentEffectiveAppLocale(),
+    })
+  }
+
+  /** Desktop: opens the waiting sign-in's page in the system browser again. */
+  async function reopenSrnInstanceSignIn(): Promise<SrnAccountState> {
+    return transport.call("srn_reopen_sign_in")
+  }
+
+  /** codeg-server: starts a sign-in that returns to `<origin>/srn-callback/`.
+   *  `origin` is this page's `window.location.origin`. */
+  async function beginSrnInstanceLogin(
+    origin: string,
+    options?: CallOptions
+  ): Promise<SrnInstanceLogin> {
+    return transport.call(
+      "srn_instance_begin_login",
+      { origin, locale: getCurrentEffectiveAppLocale() },
+      options
+    )
+  }
+
+  /** codeg-server: hands over the code and state SpaceRing sent the browser
+   *  back with (`/srn-callback/`'s fragment). */
+  async function completeSrnInstanceLogin(
+    code: string,
+    state: string,
+    options?: CallOptions
+  ): Promise<SrnAccountState> {
+    return transport.call("srn_instance_complete", { code, state }, options)
   }
 
   async function getDelegationSettings(): Promise<DelegationSettings> {
@@ -6417,6 +6603,16 @@ export function createBackendApi(binding: BackendApiBinding) {
     file: File,
     onProgress?: (loaded: number, total: number) => void
   ): Promise<string> {
+    if (isRelayEmbedded()) {
+      // Inside the relay Shell: the Shell streams the archive through its
+      // tunnel (an archive over its per-file limit is refused up front).
+      const res = await relayUploadJson<{ uploadId: string }>({
+        path: "/api/backup_upload",
+        files: [{ field: "file", file }],
+        onProgress,
+      })
+      return res.uploadId
+    }
     return new Promise<string>((resolve, reject) => {
       const token = authToken
       const xhr = new XMLHttpRequest()
@@ -7949,9 +8145,10 @@ export function createBackendApi(binding: BackendApiBinding) {
 
   /** Turn command-line access on or off; applied at once. */
   async function setCliAccessEnabled(
-    enabled: boolean
+    enabled: boolean,
+    options?: CallOptions
   ): Promise<CliAccessStatus> {
-    return transport.call("cli_access_set_enabled", { enabled })
+    return transport.call("cli_access_set_enabled", { enabled }, options)
   }
 
   /** Desktop only: whether this app's `codeg-cli` is on the user's PATH. Asked
@@ -8588,6 +8785,8 @@ export function createBackendApi(binding: BackendApiBinding) {
     updateConversationStatus,
     updateConversationTitle,
     updateConversationPinned,
+    getInboxSummary,
+    markConversationRead,
     deleteConversation,
     moveConversations,
     listFolderCommands,
@@ -8726,6 +8925,15 @@ export function createBackendApi(binding: BackendApiBinding) {
     deleteModelProvider,
     acpUpdateClaudeModelPicker,
     listProviderModels,
+    getSrnInstanceAccount,
+    checkSrnInstanceOnline,
+    srnAccountSummary,
+    cancelSrnInstanceSignIn,
+    signOutSrnInstance,
+    signInSrnInstanceOnDesktop,
+    reopenSrnInstanceSignIn,
+    beginSrnInstanceLogin,
+    completeSrnInstanceLogin,
     getDelegationSettings,
     setDelegationSettings,
     getCodegMcpServiceStatus,
@@ -9460,6 +9668,11 @@ export const updateConversationTitle: BackendApi["updateConversationTitle"] = (
 ) => getDefaultBackendApi().updateConversationTitle(...args)
 export const updateConversationPinned: BackendApi["updateConversationPinned"] =
   (...args) => getDefaultBackendApi().updateConversationPinned(...args)
+export const getInboxSummary: BackendApi["getInboxSummary"] = (...args) =>
+  getDefaultBackendApi().getInboxSummary(...args)
+export const markConversationRead: BackendApi["markConversationRead"] = (
+  ...args
+) => getDefaultBackendApi().markConversationRead(...args)
 export const deleteConversation: BackendApi["deleteConversation"] = (...args) =>
   getDefaultBackendApi().deleteConversation(...args)
 export const listFolderCommands: BackendApi["listFolderCommands"] = (...args) =>
@@ -9768,6 +9981,29 @@ export const updateModelProvider: BackendApi["updateModelProvider"] = (
 export const deleteModelProvider: BackendApi["deleteModelProvider"] = (
   ...args
 ) => getDefaultBackendApi().deleteModelProvider(...args)
+export const getSrnInstanceAccount: BackendApi["getSrnInstanceAccount"] = (
+  ...args
+) => getDefaultBackendApi().getSrnInstanceAccount(...args)
+export const checkSrnInstanceOnline: BackendApi["checkSrnInstanceOnline"] = (
+  ...args
+) => getDefaultBackendApi().checkSrnInstanceOnline(...args)
+export const srnAccountSummary: BackendApi["srnAccountSummary"] = (...args) =>
+  getDefaultBackendApi().srnAccountSummary(...args)
+export const cancelSrnInstanceSignIn: BackendApi["cancelSrnInstanceSignIn"] = (
+  ...args
+) => getDefaultBackendApi().cancelSrnInstanceSignIn(...args)
+export const signOutSrnInstance: BackendApi["signOutSrnInstance"] = (...args) =>
+  getDefaultBackendApi().signOutSrnInstance(...args)
+export const signInSrnInstanceOnDesktop: BackendApi["signInSrnInstanceOnDesktop"] =
+  (...args) => getDefaultBackendApi().signInSrnInstanceOnDesktop(...args)
+export const reopenSrnInstanceSignIn: BackendApi["reopenSrnInstanceSignIn"] = (
+  ...args
+) => getDefaultBackendApi().reopenSrnInstanceSignIn(...args)
+export const beginSrnInstanceLogin: BackendApi["beginSrnInstanceLogin"] = (
+  ...args
+) => getDefaultBackendApi().beginSrnInstanceLogin(...args)
+export const completeSrnInstanceLogin: BackendApi["completeSrnInstanceLogin"] =
+  (...args) => getDefaultBackendApi().completeSrnInstanceLogin(...args)
 export const getDelegationSettings: BackendApi["getDelegationSettings"] = (
   ...args
 ) => getDefaultBackendApi().getDelegationSettings(...args)

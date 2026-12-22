@@ -40,6 +40,9 @@ export type WorkbenchRouteId =
   /** An extension's full page (plan deltas D44): which one is kept in
    *  memory by the extensions store (`pageTarget`), not in the route. */
   | "extension"
+  /** None of these on screen: the phone UI's own screens (its inbox, its
+   *  conversation list, "me") — no conversation and no page is shown. */
+  | "away"
 
 interface WorkbenchRouteContextValue {
   routeId: WorkbenchRouteId
@@ -125,33 +128,65 @@ function keepHomeRoute(id: WorkbenchRouteId, key: string) {
   }
 }
 
+type RouteRequestListener = (id: WorkbenchRouteId) => void
+const routeRequestListeners = new Set<RouteRequestListener>()
+
+/**
+ * Every request to change the route — `setRoute`, `openConversations` — as
+ * it is made, including one for the route already shown. For a host that
+ * navigates by itself (the phone UI, where the pages are screens on a stack
+ * and "the conversations" means the conversation just opened): the route
+ * still changes as asked; the listener moves its own navigation along.
+ */
+export function subscribeWorkbenchRouteRequests(
+  listener: RouteRequestListener
+): () => void {
+  routeRequestListeners.add(listener)
+  return () => {
+    routeRequestListeners.delete(listener)
+  }
+}
+
+function requestRoute(id: WorkbenchRouteId) {
+  for (const listener of [...routeRequestListeners]) listener(id)
+}
+
 export function WorkbenchRouteProvider({
   children,
   personalAgentAvailable = true,
+  keepHome = true,
 }: {
   children: ReactNode
   personalAgentAvailable?: boolean
+  keepHome?: boolean
 }) {
   const backend = useOptionalBackendClient()
   const { managed } = useWorkspaceRuntimeVisibility()
   const storageKey = lastViewKey(backend?.key)
-  const [requestedRoute, setRouteId] = useState(() => lastHomeRoute(storageKey))
+  const [requestedRoute, setRouteId] = useState<WorkbenchRouteId>(() =>
+    keepHome ? lastHomeRoute(storageKey) : "conversations"
+  )
   // Await the capability probe without overwriting the saved assistant view.
   const routeId =
     requestedRoute === "personalAgent" && !personalAgentAvailable
       ? "conversations"
       : requestedRoute
   useEffect(() => {
-    if (personalAgentAvailable) keepHomeRoute(routeId, storageKey)
-  }, [personalAgentAvailable, routeId, storageKey])
+    if (keepHome && personalAgentAvailable) keepHomeRoute(routeId, storageKey)
+  }, [keepHome, personalAgentAvailable, routeId, storageKey])
 
   const setRoute = useCallback(
     (id: WorkbenchRouteId) => {
-      if (id !== "personalAgent" || personalAgentAvailable) setRouteId(id)
+      if (id === "personalAgent" && !personalAgentAvailable) return
+      setRouteId(id)
+      requestRoute(id)
     },
     [personalAgentAvailable]
   )
-  const openConversations = useCallback(() => setRouteId("conversations"), [])
+  const openConversations = useCallback(
+    () => setRoute("conversations"),
+    [setRoute]
+  )
   // Told outside React too: the presence heartbeat reports the session in
   // front only while the conversations are what this window shows.
   useEffect(() => {
@@ -159,6 +194,11 @@ export function WorkbenchRouteProvider({
     useWorkbenchRouteStore.setState({ route: routeId })
     return () => useWorkbenchRouteStore.setState({ route: null })
   }, [backend, managed, routeId])
+  useEffect(() => {
+    if (managed || backend) return
+    useWorkbenchRouteStore.setState({ openConversations })
+    return () => useWorkbenchRouteStore.setState({ openConversations: null })
+  }, [backend, managed, openConversations])
 
   const value = useMemo<WorkbenchRouteContextValue>(
     () => ({

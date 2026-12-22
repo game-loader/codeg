@@ -119,11 +119,15 @@ vi.mock("@/hooks/use-git-quick-actions", () => ({
   }),
 }))
 
-vi.mock("@/stores/app-workspace-store", () => ({
-  useAppWorkspaceStore: (
-    selector: (state: { gitHeads: Map<number, unknown> }) => unknown
-  ) => selector({ gitHeads: new Map() }),
-}))
+vi.mock("@/stores/app-workspace-store", async () => {
+  const { create } = await import("zustand")
+  return {
+    useAppWorkspaceStore: create(() => ({
+      gitHeads: new Map(),
+      conversations: [],
+    })),
+  }
+})
 
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),

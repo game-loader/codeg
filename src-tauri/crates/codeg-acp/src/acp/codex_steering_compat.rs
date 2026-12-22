@@ -10,7 +10,7 @@ pub async fn configure(env: &mut Vec<(String, String)>, scratch: Option<&Path>) 
     let Some(scratch) = scratch else { return };
     let path = scratch.join("codex-steering-loader.mjs");
     if let Err(error) = tokio::fs::write(&path, LOADER).await {
-        tracing::warn!("[ACP] Unable to prepare Codex steering compatibility: {error}");
+        tracing::warn!(target: "codeg_lib::acp::codex_steering_compat", "[ACP] Unable to prepare Codex steering compatibility: {error}");
         return;
     }
     let Ok(url) = url::Url::from_file_path(&path) else {

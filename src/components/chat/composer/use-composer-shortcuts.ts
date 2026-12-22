@@ -81,6 +81,11 @@ export interface ComposerShortcuts {
   getScienceIcon: typeof getScienceIcon
   insertExpert: (item: ExpertListItem) => void
   insertScience: (item: ScienceListItem) => void
+  /** For callers already in an animation frame, such as a paper draft. */
+  placeSkill: (
+    skill: { id: string; label: string; expertId?: string },
+    template: string
+  ) => void
   insertOffice: (action: OfficeAction) => void
 }
 
@@ -103,8 +108,7 @@ export function useComposerShortcuts({
   const backendApi = useBackendApi()
 
   const locale = useLocale()
-  // Office labels/prompts and the locked-skill toast live with the welcome
-  // page's quick actions — the "+" menu mirrors that surface.
+  // Office skill labels and prompt templates.
   const tQa = useTranslations("Folder.chat.welcomePanel.quickActions")
   const experts = useBuiltInExperts()
   const science = useBuiltInScience()
@@ -207,8 +211,7 @@ export function useComposerShortcuts({
     [agentType, skillStatusReady, enabledIds]
   )
 
-  // A locked skill opens its pack on the Harness page — the same warning the
-  // welcome page's quick actions give.
+  // A locked skill opens its pack on the Harness page.
   const notifySkillNotEnabled = useSkillNotEnabledToast(agentType ?? null)
 
   // Insert a skill shortcut: seed the template only into an *empty* composer
@@ -216,34 +219,39 @@ export function useComposerShortcuts({
   // invocation badge. Deferred to the next frame — inserting the badge mounts a
   // React NodeView rendered with a synchronous flushSync(), which warns if run
   // during React's commit phase (same pattern as the inject/hydration effects).
-  const insertSkillShortcut = useCallback(
+  const placeSkill = useCallback<ComposerShortcuts["placeSkill"]>(
     (
       skill: { id: string; label: string; expertId?: string },
       template: string
     ) => {
-      requestAnimationFrame(() => {
-        const handle = editorRef.current
-        const editor = handle?.getEditor()
-        if (!handle || !editor) return
-        if (template && isComposerEmpty(editor)) {
-          handle.setText(template)
-        }
-        applyExpertReference(editor, {
-          refType: "skill",
-          id: skill.id,
-          label: skill.label,
-          uri: null,
-          meta: {
-            invocationPrefix: skillPrefix,
-            scope: "expert",
-            ...(skill.expertId ? { expertId: skill.expertId } : {}),
-          },
-        })
-        onAfterInsertRef.current?.()
-        handle.focus()
+      const handle = editorRef.current
+      const editor = handle?.getEditor()
+      if (!handle || !editor) return
+      if (template && isComposerEmpty(editor)) {
+        handle.setText(template)
+      }
+      applyExpertReference(editor, {
+        refType: "skill",
+        id: skill.id,
+        label: skill.label,
+        uri: null,
+        meta: {
+          invocationPrefix: skillPrefix,
+          scope: "expert",
+          ...(skill.expertId ? { expertId: skill.expertId } : {}),
+        },
       })
+      onAfterInsertRef.current?.()
+      handle.focus()
     },
     [editorRef, skillPrefix]
+  )
+
+  const insertSkillShortcut = useCallback<ComposerShortcuts["placeSkill"]>(
+    (skill, template) => {
+      requestAnimationFrame(() => placeSkill(skill, template))
+    },
+    [placeSkill]
   )
 
   const expertInvocation = useCallback(
@@ -354,6 +362,7 @@ export function useComposerShortcuts({
     getScienceIcon,
     insertExpert,
     insertScience,
+    placeSkill,
     insertOffice,
   }
 }

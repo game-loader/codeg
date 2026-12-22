@@ -29,6 +29,7 @@ import {
 import { useCreateTaskFromMessage } from "@/components/message/use-create-task-from-message"
 import {
   OPEN_TASK_SETTINGS_EVENT,
+  OPEN_NEW_TASK_EVENT,
   TasksChromeActions,
 } from "@/components/tasks/tasks-chrome-actions"
 import {
@@ -370,6 +371,12 @@ describe("production task handoff and settings generations", () => {
   it.each([
     {
       page: tasks,
+      event: OPEN_NEW_TASK_EVENT,
+      name: "OPEN_NEW_TASK_EVENT",
+      Actions: TasksChromeActions,
+    },
+    {
+      page: tasks,
       event: OPEN_TASK_SETTINGS_EVENT,
       name: "OPEN_TASK_SETTINGS_EVENT",
       Actions: TasksChromeActions,
@@ -383,6 +390,8 @@ describe("production task handoff and settings generations", () => {
   ])(
     "pairs the real $name producer with only its generation receiver",
     ({ page, event, name, Actions }) => {
+      const newTask = event === OPEN_NEW_TASK_EVENT
+      const label = newTask ? "new" : "settingsTitle"
       const a = client("remote:1")
       const b = client("remote:2")
       const replacement = client("remote:1")
@@ -396,6 +405,9 @@ describe("production task handoff and settings generations", () => {
           embedded: false,
           [name]: event,
           setSettingsOpen: open[index],
+          settingsTarget: { current: { folderFilter: null } },
+          newTaskInChrome: true,
+          openNewTask: open[index],
           backendApi: { forgeSettingsGet: () => new Promise(() => {}) },
           setSettings: vi.fn(),
         })
@@ -403,29 +415,29 @@ describe("production task handoff and settings generations", () => {
       })
       const buttons = render(
         <BackendClientProvider client={b}>
-          <Actions buttonClassName="" iconClassName="" />
+          <Actions buttonClassName="" iconClassName="" newTask={newTask} />
         </BackendClientProvider>
       )
       fireEvent.click(
-        within(buttons.container).getByRole("button", { name: "settingsTitle" })
+        within(buttons.container).getByRole("button", { name: label })
       )
       expect(open.map((spy) => spy.mock.calls.length)).toEqual([0, 1, 0, 0])
       buttons.rerender(
         <BackendClientProvider client={replacement}>
-          <Actions buttonClassName="" iconClassName="" />
+          <Actions buttonClassName="" iconClassName="" newTask={newTask} />
         </BackendClientProvider>
       )
       fireEvent.click(
-        within(buttons.container).getByRole("button", { name: "settingsTitle" })
+        within(buttons.container).getByRole("button", { name: label })
       )
       expect(open.map((spy) => spy.mock.calls.length)).toEqual([0, 1, 1, 0])
       buttons.rerender(
         <BackendClientProvider client={a}>
-          <Actions buttonClassName="" iconClassName="" />
+          <Actions buttonClassName="" iconClassName="" newTask={newTask} />
         </BackendClientProvider>
       )
       fireEvent.click(
-        within(buttons.container).getByRole("button", { name: "settingsTitle" })
+        within(buttons.container).getByRole("button", { name: label })
       )
       expect(open.map((spy) => spy.mock.calls.length)).toEqual([1, 1, 1, 0])
       act(() => window.dispatchEvent(new Event(event)))
@@ -456,6 +468,7 @@ describe("owned global listener audit", () => {
     {
       root: tasks,
       expected: [
+        "OPEN_NEW_TASK_EVENT:open",
         "OPEN_TASK_SETTINGS_EVENT:open",
         "blur:abortDrag",
         "visibilitychange:onVisibility",

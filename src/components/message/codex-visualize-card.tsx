@@ -634,7 +634,7 @@ export const CodexVisualizeCard = memo(function CodexVisualizeCard({
             {title || t("visualizeTitle")}
           </span>
           {mode === "wide" && (
-            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-2xs uppercase tracking-wide text-muted-foreground">
+            <span className="shrink-0 rounded-4xl bg-muted px-1.5 py-0.5 text-2xs uppercase tracking-wide text-muted-foreground">
               {t("visualizeWide")}
             </span>
           )}
@@ -650,7 +650,7 @@ export const CodexVisualizeCard = memo(function CodexVisualizeCard({
                 : t("visualizeScriptsHint")
             }
             className={cn(
-              "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2 text-xs transition-colors",
+              "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-4xl px-2 text-xs transition-colors",
               scripts
                 ? "text-tone-warning hover:bg-tone-warning/10"
                 : "text-muted-foreground hover:bg-primary/8"
@@ -668,7 +668,7 @@ export const CodexVisualizeCard = memo(function CodexVisualizeCard({
             onClick={reload}
             title={t("visualizeReload")}
             aria-label={t("visualizeReload")}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-primary/8"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-4xl text-muted-foreground hover:bg-primary/8"
           >
             <RotateCw className="h-3.5 w-3.5" />
           </button>
@@ -676,7 +676,7 @@ export const CodexVisualizeCard = memo(function CodexVisualizeCard({
             <FilePathLink
               filePath={openPath}
               title={t("visualizeOpenFile")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-primary/8"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-4xl text-muted-foreground hover:bg-primary/8"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               <span className="sr-only">{t("visualizeOpenFile")}</span>
@@ -688,7 +688,7 @@ export const CodexVisualizeCard = memo(function CodexVisualizeCard({
               onClick={onCollapse}
               title={t("htmlPreviewHide")}
               aria-label={t("htmlPreviewHide")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-primary/8"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-4xl text-muted-foreground hover:bg-primary/8"
             >
               <ChevronUp className="h-3.5 w-3.5" />
             </button>

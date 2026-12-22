@@ -4,7 +4,7 @@ import { useForgeRefreshStore as legacyForgeRefresh } from "@/stores/forge-refre
 import { useBackendStores } from "@/contexts/backend-stores-selection-context"
 import { useBackendEventScope } from "@/hooks/use-runtime-event-scope"
 import { useTranslations } from "next-intl"
-import { RefreshCw, Settings2 } from "lucide-react"
+import { Plus, RefreshCw, Settings2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
 import { cn } from "@/lib/utils"
@@ -39,6 +39,9 @@ export function ForgeChromeActions({
   const t = useTranslations("Forge")
   const refresh = useForgeRefreshStore((s) => s.refresh)
   const busy = useForgeRefreshStore((s) => s.busy)
+  // Only from a page that hands it over (the phone's): the desktop keeps the
+  // button beside the repository picker.
+  const newIssue = useForgeRefreshStore((s) => s.newIssue)
 
   return (
     <>
@@ -73,6 +76,18 @@ export function ForgeChromeActions({
       >
         <Settings2 className={iconClassName} />
       </Button>
+      {newIssue ? (
+        <Button
+          variant="ghost"
+          size="icon"
+          className={buttonClassName}
+          onClick={newIssue}
+          title={t("newIssue")}
+          aria-label={t("newIssue")}
+        >
+          <Plus className={iconClassName} />
+        </Button>
+      ) : null}
     </>
   )
 }

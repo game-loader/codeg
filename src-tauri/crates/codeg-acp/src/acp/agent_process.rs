@@ -635,7 +635,7 @@ impl Drop for ChildGuard {
         // worker. It owns the Child through escalation and the actual reap.
         std::thread::spawn(move || {
             if let Err(error) = reap_agent_tree(child, exit_callback, extension_hold) {
-                tracing::warn!("[ACP] could not reap agent pid={pid}: {error}");
+                tracing::warn!(target: "codeg_lib::acp::agent_process", "[ACP] could not reap agent pid={pid}: {error}");
             }
         });
     }
@@ -672,7 +672,7 @@ fn reap_agent_tree(
         signal: "SIGKILL".into(),
         ..Default::default()
     };
-    let _ = kill_tree::blocking::kill_tree_with_config(pid, &config);
+    let _ = crate::process_tree::blocking::kill_tree_with_config(pid, &config);
     let _ = child.start_kill();
     #[cfg(unix)]
     if owned_group {
@@ -683,7 +683,7 @@ fn reap_agent_tree(
                 Err(error) => {
                     // Keep the child owned rather than handing an unreaped
                     // pid to Tokio's orphan queue and leaving a stale cell.
-                    tracing::warn!("[ACP] cannot confirm process group {pid} exited: {error}");
+                    tracing::warn!(target: "codeg_lib::acp::agent_process", "[ACP] cannot confirm process group {pid} exited: {error}");
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
             }

@@ -8,6 +8,7 @@ import { useBackendStores } from "@/contexts/backend-stores-selection-context"
 import { useBackendPlatform } from "@/contexts/backend-client-context"
 import { useCallback, useEffect, useRef } from "react"
 import { toast } from "sonner"
+import { isTabStoreLocalMode } from "@/stores/tab-store"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { takePendingDeepLink, takePendingHarnessLink } from "@/lib/deep-link"
 import { queueHarnessLink } from "@/lib/harness-link"
@@ -62,6 +63,9 @@ export function DeepLinkBootstrap({ onOpen }: { onOpen?: () => void }) {
     ranRef.current = true
 
     if (typeof window === "undefined") return
+    // The phone UI reads the same parameters into its own stack
+    // (`MobileDeepLink`): opening a tab here would be the desktop's way.
+    if (isTabStoreLocalMode()) return
 
     const params = new URLSearchParams(window.location.search)
     const rawFolderId = params.get("folderId")

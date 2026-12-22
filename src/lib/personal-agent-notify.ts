@@ -32,6 +32,7 @@ import {
   deliverSystemNotification,
   getNotificationPermission,
 } from "@/lib/notification"
+import { isMobileUiPath } from "@/lib/mobile-ui-path"
 import { avatarPngDataUrl } from "@/lib/personal-agent-avatar-png"
 import {
   getServerBaseUrl,
@@ -177,9 +178,10 @@ function focusedHere(): boolean {
   return document.visibilityState !== "hidden" && document.hasFocus()
 }
 
-/** Whether this window shows toasts: a workspace. */
+/** Whether this window shows toasts: a workspace, or the phone UI. */
 function hasToasts(): boolean {
   if (typeof window === "undefined") return false
+  if (isMobileUiPath(window.location.pathname)) return true
   const path = window.location.pathname.replace(/\/+$/, "")
   return path === "/workspace" || path.startsWith("/workspace/")
 }

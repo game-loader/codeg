@@ -1118,7 +1118,7 @@ function ProgressLine({
           </Button>
         </div>
       </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+      <div className="h-1.5 w-full overflow-hidden rounded-4xl bg-muted">
         <div
           className={
             pct === null
