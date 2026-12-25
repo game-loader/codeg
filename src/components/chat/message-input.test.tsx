@@ -21,6 +21,7 @@ import {
 } from "./composer/to-prompt-blocks"
 import {
   clearMessageInputDraftV2,
+  hasSavedComposerDraft,
   hasLiveComposerContent,
   hasMessageInputDraftContent,
   loadMessageInputDraftV2,
@@ -3297,6 +3298,33 @@ describe("MessageInput prompt history", () => {
 
 describe("MessageInput live draft protection", () => {
   afterEach(() => cleanup())
+
+  it("only skips a recovery copy when the last keystroke is actually saved", async () => {
+    const key = "conv:28:backend:remote:2"
+    const { unmount } = renderInput({ draftStorageKey: key })
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    const editor = composerHandle.current!.getEditor()!
+    act(() => editor.commands.insertContent("Just typed"))
+    expect(hasSavedComposerDraft(editor.view.dom)).toBe(true)
+    const saved = loadMessageInputDraftV2(key)
+    expect(saved).toEqual({ kind: "doc", doc: editor.getJSON() })
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("quota")
+      })
+    try {
+      act(() => editor.commands.insertContent(" again"))
+      expect(hasSavedComposerDraft(editor.view.dom)).toBe(false)
+      expect(loadMessageInputDraftV2(key)).toEqual(saved)
+    } finally {
+      write.mockRestore()
+      unmount()
+      clearMessageInputDraftV2(key)
+    }
+  })
 
   it("exposes text synchronously before the draft debounce and unregisters on unmount", async () => {
     const key = "test:live-draft-before-debounce"

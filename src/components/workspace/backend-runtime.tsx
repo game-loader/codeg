@@ -39,9 +39,11 @@ import type {
   RuntimeView,
 } from "@/lib/backend/runtime"
 import type { WindowResourceRef } from "@/lib/backend/window-layout"
+import type { BackendDisposeReason } from "@/lib/backend/registry"
 import type { WindowResourceTab } from "./multi-host-tabs"
 import type { ConversationStatus, DbConversationSummary } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { hasSavedComposerDraft } from "@/lib/message-input-draft"
 import { FileTabAddMenu } from "@/components/files/file-workspace-tab-bar"
 import { RuntimeTabMenu } from "./runtime-tab-menu"
 import { useConversationAttentionIndex } from "@/hooks/use-conversation-attention"
@@ -152,26 +154,31 @@ export function RuntimeBridge({ runtime }: { runtime: BackendRuntime }) {
       ),
     []
   )
-  const captureComposerDrafts = useCallback((): RecoveryBuffer[] => {
-    const root = recoveryAnchor.current?.closest("[data-runtime-generation]")
-    if (!root) return []
-    return [
-      ...root.querySelectorAll<HTMLElement>(".ProseMirror[contenteditable]"),
-    ].flatMap((editor, index) => {
-      if (!editor.textContent && !editor.querySelector("img, [data-type]"))
-        return []
+  const captureComposerDrafts = useCallback(
+    (reason: BackendDisposeReason): RecoveryBuffer[] => {
+      const root = recoveryAnchor.current?.closest("[data-runtime-generation]")
+      if (!root) return []
       return [
-        {
-          kind: "composer" as const,
-          sourceId: `composer-document:${index}`,
-          title: `composer-document:${index}`,
-          path: null,
-          language: "html",
-          content: editor.innerHTML,
-        },
-      ]
-    })
-  }, [])
+        ...root.querySelectorAll<HTMLElement>(".ProseMirror[contenteditable]"),
+      ].flatMap((editor, index) => {
+        if (reason === "window-close" && hasSavedComposerDraft(editor))
+          return []
+        if (!editor.textContent && !editor.querySelector("img, [data-type]"))
+          return []
+        return [
+          {
+            kind: "composer" as const,
+            sourceId: `composer-document:${index}`,
+            title: `composer-document:${index}`,
+            path: null,
+            language: "html",
+            content: editor.innerHTML,
+          },
+        ]
+      })
+    },
+    []
+  )
 
   // File buffers change on each keystroke. Publish only tab metadata, preserving
   // the summary identity when content changes without changing dirty/title state.

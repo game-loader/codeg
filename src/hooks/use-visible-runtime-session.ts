@@ -1,10 +1,11 @@
 "use client"
 
-import { useCallback, useState, useSyncExternalStore } from "react"
+import { useCallback, useMemo, useSyncExternalStore } from "react"
+import { useBackendStoreSelection } from "@/contexts/backend-stores-selection-context"
 import {
-  selectTimelineTurns,
-  useConversationRuntimeStore,
+  useConversationRuntimeStore as defaultRuntime,
   type ConversationRuntimeSession,
+  type ConversationRuntimeStoreInstance,
   type ConversationTimelineTurn,
 } from "@/stores/conversation-runtime-store"
 
@@ -17,13 +18,15 @@ export interface VisibleRuntimeSessionSnapshot {
 const EMPTY_TIMELINE: ConversationTimelineTurn[] = []
 const NOOP_UNSUBSCRIBE = () => {}
 
-function createVisibleRuntimeSessionController() {
+function createVisibleRuntimeSessionController(
+  runtime: ConversationRuntimeStoreInstance
+) {
   let cached: VisibleRuntimeSessionSnapshot | null = null
 
   const readCurrent = (
     conversationId: number
   ): VisibleRuntimeSessionSnapshot => {
-    const state = useConversationRuntimeStore.getState()
+    const state = runtime.getState()
     const session = state.byConversationId.get(conversationId) ?? null
     if (
       cached !== null &&
@@ -35,7 +38,7 @@ function createVisibleRuntimeSessionController() {
     const timelineTurns =
       session === null
         ? EMPTY_TIMELINE
-        : selectTimelineTurns(state, conversationId)
+        : runtime.selectTimelineTurns(state, conversationId)
     cached = { conversationId, session, timelineTurns }
     return cached
   }
@@ -89,16 +92,21 @@ export function useVisibleRuntimeSession(
   conversationId: number,
   live: boolean
 ): VisibleRuntimeSessionSnapshot {
-  const [controller] = useState(createVisibleRuntimeSessionController)
+  const runtime =
+    useBackendStoreSelection()?.conversationRuntime ?? defaultRuntime
+  // Conversation ids are machine-local. Even a hidden panel must drop its
+  // frozen snapshot when the provider switches to another runtime.
+  const controller = useMemo(
+    () => createVisibleRuntimeSessionController(runtime),
+    [runtime]
+  )
 
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       if (!live) return NOOP_UNSUBSCRIBE
       let prevSession =
-        useConversationRuntimeStore
-          .getState()
-          .byConversationId.get(conversationId) ?? null
-      return useConversationRuntimeStore.subscribe((state) => {
+        runtime.getState().byConversationId.get(conversationId) ?? null
+      return runtime.subscribe((state) => {
         const nextSession = state.byConversationId.get(conversationId) ?? null
         if (nextSession !== prevSession) {
           prevSession = nextSession
@@ -106,7 +114,7 @@ export function useVisibleRuntimeSession(
         }
       })
     },
-    [conversationId, live]
+    [conversationId, live, runtime]
   )
 
   return useSyncExternalStore(

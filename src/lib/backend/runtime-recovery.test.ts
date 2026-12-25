@@ -93,6 +93,28 @@ beforeEach(() => {
 })
 
 describe("retired runtime recovery journal", () => {
+  it("preserves failed deletes and syncs confirmed removals between windows", () => {
+    const store = new RuntimeRecoveryStore()
+    const other = new RuntimeRecoveryStore()
+    const keep = (content: string) =>
+      store.retain(
+        { backendKey: "local", machineName: "Local", destination: null },
+        { kind: "file", sourceId: "a", title: "a", path: "/a", content }
+      )
+    const first = keep("first")
+    other.reload()
+    const confirmed = store.getSnapshot().map((record) => record.id)
+    const latest = keep("arrived during confirmation")
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(() => {
+      throw new Error("storage denied")
+    })
+    expect(store.discard(confirmed)).toBe(false)
+    expect(store.getSnapshot()).toEqual([first, latest])
+    expect(store.discard(confirmed)).toBe(true)
+    other.reload()
+    expect(other.getSnapshot()).toEqual([latest])
+  })
+
   it("retains complete text and old identity before transport teardown without overwriting earlier recoveries", () => {
     const { registry, recovery, transports } = setup()
     const a = registry.get("remote:1")!

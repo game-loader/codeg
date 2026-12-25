@@ -26,6 +26,11 @@ import {
 import type { FileWorkspaceTab } from "@/contexts/workspace-context"
 import type { RemoteTransportConfig } from "@/lib/transport"
 import type { RemoteWorkspaceConnection } from "@/lib/types"
+import {
+  loadMessageInputDraftV2,
+  registerDraftCheckpoint,
+  saveMessageInputDraftV2,
+} from "@/lib/message-input-draft"
 import messages from "@/i18n/messages/en.json"
 
 const mocks = vi.hoisted(() => ({
@@ -319,6 +324,81 @@ beforeEach(() => {
 })
 
 describe("runtime replacement and recovery integration", () => {
+  it("confirms single and bulk deletion of local copies without clearing drafts", async () => {
+    const owner = {
+      backendKey: "remote:1" as const,
+      machineName: "Machine A",
+      destination: connection(1).base_url,
+    }
+    const key = "conv:18:backend:remote:1"
+    const doc = { type: "doc", content: [{ type: "paragraph" }] }
+    saveMessageInputDraftV2(key, doc)
+    for (const content of ["first", "second", "third"]) {
+      runtimeRecoveryStore.retain(owner, {
+        kind: "composer",
+        sourceId: key,
+        title: key,
+        path: null,
+        content,
+      })
+    }
+    const mounted = mount()
+    const summary = await screen.findByText(/Recovered unsaved work/)
+    expect(summary.closest("details")).not.toHaveAttribute("open")
+    fireEvent.click(summary)
+    const first = await findRecovery("first")
+    const remove = within(first.closest("details")!).getByRole("button", {
+      name: "Delete copy",
+    })
+    const confirm = (name: string) =>
+      fireEvent.click(
+        within(screen.getByRole("alertdialog")).getByRole("button", { name })
+      )
+    fireEvent.click(remove)
+    confirm("Cancel")
+    expect(first).toHaveValue("first")
+    fireEvent.click(remove)
+    confirm("Delete copy")
+    expect(first).not.toBeInTheDocument()
+    expect(await findRecovery("second")).toBeVisible()
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear all recovery copies" })
+    )
+    confirm("Clear all recovery copies")
+    expect(screen.queryByText(/Recovered unsaved work/)).toBeNull()
+    mounted.unmount()
+    const reopened = new RuntimeRecoveryStore()
+    reopened.reload()
+    expect(reopened.getSnapshot()).toHaveLength(0)
+    expect(loadMessageInputDraftV2(key)).toEqual({ kind: "doc", doc })
+  })
+
+  it("flushes regular drafts on window close without creating duplicate recoveries", async () => {
+    mount()
+    const editor = await screen.findByLabelText("Composer remote:1")
+    const key = "conv:18:backend:remote:1"
+    const doc = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "last edit" }] },
+      ],
+    }
+    editor.innerHTML = "<p>last edit</p>"
+    const unregister = registerDraftCheckpoint(
+      editor,
+      key,
+      () => saveMessageInputDraftV2(key, doc),
+      () => doc
+    )
+    fireEvent(window, new Event("pagehide"))
+    unregister()
+    expect(loadMessageInputDraftV2(key)).toEqual({ kind: "doc", doc })
+    expect(runtimeRecoveryStore.getSnapshot()).toHaveLength(0)
+    const reopened = new RuntimeRecoveryStore()
+    reopened.reload()
+    expect(reopened.getSnapshot()).toHaveLength(0)
+  })
+
   it("never restores old A paths on URL replacement and leaves B's provider, tabs and buffer intact", async () => {
     mount()
     await openFiles()

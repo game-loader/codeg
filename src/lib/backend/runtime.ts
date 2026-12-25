@@ -3,7 +3,11 @@ import type { ConversationStatus, DbConversationSummary } from "@/lib/types"
 import { createBackendClient } from "./client"
 import { FencedTransport } from "./fenced-transport"
 import { createBackendStores, type BackendStores } from "./stores"
-import type { BackendLifetime, BackendTarget } from "./registry"
+import type {
+  BackendDisposeReason,
+  BackendLifetime,
+  BackendTarget,
+} from "./registry"
 import type { BackendClient } from "./types"
 import type { Transport, RemoteTransportConfig } from "@/lib/transport"
 import { RemoteDesktopTransport } from "@/lib/transport/remote-desktop-transport"
@@ -44,7 +48,7 @@ export interface RuntimeRecovery extends RecoveryBuffer {
 
 const RECOVERY_PREFIX = "codeg:multi-host-recovery:v1:"
 
-/** Append-only local recovery. Failed writes never evict the memory copy. */
+/** Local recovery. Failed writes never evict the memory copy. */
 export class RuntimeRecoveryStore {
   private snapshot: readonly RuntimeRecovery[] = []
   private listeners = new Set<() => void>()
@@ -61,9 +65,13 @@ export class RuntimeRecoveryStore {
     const records = new Map(this.snapshot.map((record) => [record.id, record]))
     try {
       const storage = this.storage()
+      const stored = new Set<string>()
       for (let index = 0; index < storage.length; index++) {
         const key = storage.key(index)
         if (!key?.startsWith(RECOVERY_PREFIX)) continue
+        const id = key.slice(RECOVERY_PREFIX.length)
+        stored.add(id)
+        if (records.has(id)) continue
         try {
           const value = JSON.parse(storage.getItem(key) ?? "null")
           if (
@@ -84,34 +92,60 @@ export class RuntimeRecoveryStore {
             )
           )
             continue
-          if (!records.has(value.id)) {
-            records.set(value.id, {
-              id: value.id,
-              backendKey: value.backendKey,
-              kind: value.kind,
-              sourceId: value.sourceId,
-              title: value.title,
-              content: value.content,
-              machineName: value.machineName,
-              capturedAt: value.capturedAt,
-              path: value.path,
-              destination: recoveryDestination(value.destination),
-              language:
-                typeof value.language === "string" ? value.language : undefined,
-              saveError:
-                typeof value.saveError === "string" ? value.saveError : null,
-              persisted: true,
-            })
-          }
+          records.set(value.id, {
+            id: value.id,
+            backendKey: value.backendKey,
+            kind: value.kind,
+            sourceId: value.sourceId,
+            title: value.title,
+            content: value.content,
+            machineName: value.machineName,
+            capturedAt: value.capturedAt,
+            path: value.path,
+            destination: recoveryDestination(value.destination),
+            language:
+              typeof value.language === "string" ? value.language : undefined,
+            saveError:
+              typeof value.saveError === "string" ? value.saveError : null,
+            persisted: true,
+          })
         } catch {
           // One damaged record must not hide other recoverable buffers.
         }
       }
+      // Another window may have discarded a persisted copy. Only reconcile
+      // after a complete scan; memory-only recoveries never have a key.
+      for (const record of this.snapshot) {
+        if (record.persisted && !stored.has(record.id))
+          records.delete(record.id)
+      }
     } catch {
       // Existing memory records are still available when storage is denied.
     }
-    if (records.size !== this.snapshot.length)
+    if (
+      records.size !== this.snapshot.length ||
+      this.snapshot.some((record) => !records.has(record.id))
+    )
       this.publish([...records.values()])
+  }
+
+  /** Only discard copies present when the user requested confirmation. */
+  discard(ids: readonly string[]): boolean {
+    const selected = new Set(ids)
+    let failed = false
+    const remaining = this.snapshot.filter((record) => {
+      if (!selected.has(record.id)) return true
+      try {
+        if (record.persisted)
+          this.storage().removeItem(RECOVERY_PREFIX + record.id)
+        return false
+      } catch {
+        failed = true
+        return true
+      }
+    })
+    if (remaining.length !== this.snapshot.length) this.publish(remaining)
+    return !failed
   }
 
   retain(
@@ -217,7 +251,9 @@ export interface RuntimeView {
     status: ConversationStatus
   ): Promise<void>
   captureDirtyFiles?(): readonly RecoveryBuffer[]
-  captureComposerDrafts?(): readonly RecoveryBuffer[]
+  captureComposerDrafts?(
+    reason: BackendDisposeReason
+  ): readonly RecoveryBuffer[]
 }
 
 export interface BackendRuntimeOptions {
@@ -368,15 +404,15 @@ export class BackendRuntime {
 
   clearView(view: RuntimeView): void {
     if (this.view !== view) return
-    this.captureRecovery()
+    this.captureRecovery("window-close")
     this.view = null
     for (const listener of this.listeners) listener()
   }
 
   /** Closing a host releases subscriptions, never cancels backend work. */
-  dispose(): void {
+  dispose(reason: BackendDisposeReason = "retire"): void {
     if (this.disposed) return
-    this.captureRecovery()
+    this.captureRecovery(reason)
     this.disposed = true
     this.stopCatalogObservation?.()
     this.projectIdentities.dispose()
@@ -386,7 +422,7 @@ export class BackendRuntime {
     this.listeners.clear()
   }
 
-  captureRecovery(): void {
+  private captureRecovery(reason: BackendDisposeReason): void {
     const owner = {
       backendKey: this.client.key,
       machineName: this.client.name,
@@ -396,9 +432,11 @@ export class BackendRuntime {
       this.recoveryStore.retain(owner, buffer)
     // A scoped composer can have a live document even when its debounced
     // storage write failed. Retain the rendered document independently too.
-    for (const buffer of this.view?.captureComposerDrafts?.() ?? [])
+    for (const buffer of this.view?.captureComposerDrafts?.(reason) ?? [])
       this.recoveryStore.retain(owner, buffer)
-    this.preserveComposerDrafts(owner.destination)
+    // On a normal close the scoped draft is already restored by its composer.
+    // Archive the entire draft namespace only when losing the connection.
+    if (reason === "retire") this.preserveComposerDrafts(owner.destination)
   }
 
   private preserveComposerDrafts(destination: string | null): Set<string> {

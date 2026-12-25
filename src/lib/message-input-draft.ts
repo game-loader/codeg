@@ -26,6 +26,41 @@ let persistenceListenersBound = false
 type LiveDraftReader = () => boolean | undefined
 const liveDraftReaders = new Map<string, Map<symbol, LiveDraftReader>>()
 
+// A workspace can have several editors for one draft. Check the exact editor
+// being captured, and only skip its HTML backup if its document is on disk.
+const draftCheckpoints = new WeakMap<HTMLElement, () => boolean>()
+
+export function registerDraftCheckpoint(
+  element: HTMLElement,
+  draftKey: string,
+  flush: () => void,
+  readDoc: () => JSONContent
+): () => void {
+  const check = () => {
+    flush()
+    // The in-memory draft cache may be ahead of storage after a failed write.
+    if (pendingPersistDocs.has(draftKey)) flushPendingDraftPersistence()
+    return (
+      localStorage.getItem(storageKeyForDraftKeyV2(draftKey)) ===
+      JSON.stringify({ doc: readDoc() })
+    )
+  }
+  draftCheckpoints.set(element, check)
+  return () => {
+    if (draftCheckpoints.get(element) === check)
+      draftCheckpoints.delete(element)
+  }
+}
+
+export function hasSavedComposerDraft(element: HTMLElement): boolean {
+  try {
+    return draftCheckpoints.get(element)?.() ?? false
+  } catch {
+    // A failed read must leave the live editor eligible for recovery.
+    return false
+  }
+}
+
 /** Register a live composer without serializing its document on every keystroke.
  * Each mount owns a token: cleaning up an old/mirrored composer cannot remove a
  * newer reader for the same key. Undefined means the editor is not ready. */

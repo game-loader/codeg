@@ -106,6 +106,7 @@ import {
   clearMessageInputDraftV2,
   loadMessageInputDraftV2,
   saveMessageInputDraftV2,
+  registerDraftCheckpoint,
   registerMessageInputDraftReader,
   setLiveComposerContent,
 } from "@/lib/message-input-draft"
@@ -814,6 +815,24 @@ export function MessageInput({
   }, [
     effectiveDraftStorageKey,
     composerReady,
+    isEditingQueueItem,
+    flushDraftSave,
+  ])
+
+  useEffect(() => {
+    if (!composerReady || !effectiveDraftStorageKey || isEditingQueueItem)
+      return
+    const editor = editorRef.current?.getEditor()
+    if (!editor) return
+    return registerDraftCheckpoint(
+      editor.view.dom,
+      effectiveDraftStorageKey,
+      flushDraftSave,
+      () => stripEmbeddedReferences(editor.getJSON())
+    )
+  }, [
+    composerReady,
+    effectiveDraftStorageKey,
     isEditingQueueItem,
     flushDraftSave,
   ])

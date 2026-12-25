@@ -84,6 +84,7 @@ import {
   buildPersonalAgentDraftStorageKey,
   clearMessageInputDraftV2,
   loadMessageInputDraftV2,
+  registerDraftCheckpoint,
   saveMessageInputDraftV2,
 } from "@/lib/message-input-draft"
 import type {
@@ -360,6 +361,14 @@ export function PersonalAgentComposer({
     draftTimer.current = window.setTimeout(writeDraft, DRAFT_SAVE_MS)
   }, [draftKey, outgoing, writeDraft])
   useEffect(() => writeDraft, [writeDraft])
+  useEffect(() => {
+    if (!editorReady) return
+    const editor = editorRef.current?.getEditor()
+    if (!editor) return
+    return registerDraftCheckpoint(editor.view.dom, draftKey, writeDraft, () =>
+      stripEmbeddedReferences(editor.getJSON())
+    )
+  }, [editorReady, draftKey, writeDraft])
 
   // The saved draft goes back in once the editor is there — before a card's
   // message, which goes after it. Deferred a frame: a restored badge is a

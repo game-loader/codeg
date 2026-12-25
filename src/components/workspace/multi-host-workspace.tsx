@@ -59,6 +59,16 @@ import { GitCredentialProvider } from "@/contexts/git-credential-context"
 import { RemoteWorkspaceManageDialog } from "@/components/layout/remote-workspace-manage-dialog"
 import { WindowControls } from "@/components/layout/window-controls"
 import { AppToaster } from "@/components/ui/app-toaster"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { usePlatform } from "@/hooks/use-platform"
 import { cn } from "@/lib/utils"
@@ -164,17 +174,35 @@ function RecoveryBuffers() {
     runtimeRecoveryStore.getSnapshot,
     runtimeRecoveryStore.getSnapshot
   )
+  const [initialIds] = useState(() => new Set(records.map((r) => r.id)))
+  const [pending, setPending] = useState<readonly string[]>([])
   const [error, setError] = useState<string | null>(null)
   if (records.length === 0) return null
   return (
     <details
-      open
+      open={records.some((r) => !r.persisted || !initialIds.has(r.id))}
       className="max-h-72 shrink-0 overflow-auto border-b bg-muted/40 px-3 py-2"
     >
       <summary className="cursor-pointer text-sm font-medium">
         {t("recoveryTitle")} · {records.length}
       </summary>
-      <p className="py-1 text-xs text-muted-foreground">{t("recoveryHint")}</p>
+      <div className="flex items-center justify-between gap-2 py-1">
+        <p className="text-xs text-muted-foreground">{t("recoveryHint")}</p>
+        {records.length > 1 && (
+          <Button
+            size="sm"
+            variant="destructive"
+            onClick={() => setPending(records.map((r) => r.id))}
+          >
+            {t("recoveryDiscardAll")}
+          </Button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
       {records.map((record) => (
         <details
           open
@@ -202,7 +230,7 @@ function RecoveryBuffers() {
             value={record.content}
             className="mt-1 h-24 w-full resize-y rounded border p-2 font-mono text-xs"
           />
-          <div className="mt-1 flex gap-2">
+          <div className="mt-1 flex flex-wrap gap-2">
             <Button
               size="sm"
               variant="outline"
@@ -235,14 +263,45 @@ function RecoveryBuffers() {
             >
               {t("recoveryExport")}
             </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => setPending([record.id])}
+            >
+              {t("recoveryDiscard")}
+            </Button>
           </div>
         </details>
       ))}
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
+      <AlertDialog
+        open={pending.length > 0}
+        onOpenChange={(open) => {
+          if (!open) setPending([])
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("recoveryDiscardTitle", { count: pending.length })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("recoveryDiscardDescription")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("recoveryCancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                const removed = runtimeRecoveryStore.discard(pending)
+                setError(removed ? null : t("recoveryDiscardFailed"))
+              }}
+            >
+              {t(pending.length > 1 ? "recoveryDiscardAll" : "recoveryDiscard")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </details>
   )
 }

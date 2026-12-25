@@ -13,6 +13,8 @@ import {
 import { BackendClientProvider } from "@/contexts/backend-client-context"
 import { WorkspaceRuntimeVisibilityProvider } from "@/contexts/workspace-runtime-visibility-context"
 import { ConversationReadMarker } from "@/components/conversations/conversation-read-marker"
+import { useConversationDetail } from "@/hooks/use-conversation-detail"
+import { useVisibleRuntimeSession } from "@/hooks/use-visible-runtime-session"
 import { createTabStore } from "@/stores/tab-store"
 import { commandLinkKey } from "@/stores/command-terminal-link-store"
 import { defaultBackendStoreStorage } from "@/stores/backend-store-storage"
@@ -353,6 +355,55 @@ describe("backend store factories", () => {
     expect(b.api.getGitHead).toHaveBeenCalledTimes(1)
     expect(a.stores.workspace.getState().branches.get(1)).toBe("A")
     expect(b.stores.workspace.getState().branches.get(1)).toBe("B")
+  })
+
+  it("shows the owning machine's history and live updates for identical conversation IDs", async () => {
+    const a = backend("remote:1", "A")
+    const b = backend("remote:2", "B")
+    function Transcript({ live }: { live: boolean }) {
+      useConversationDetail(1)
+      const { timelineTurns } = useVisibleRuntimeSession(1, live)
+      return (
+        <output>
+          {timelineTurns.map(({ turn }) => {
+            const block = turn.blocks[0]
+            return block?.type === "text" ? block.text : null
+          })}
+        </output>
+      )
+    }
+    const panel = (stores: BackendStores, live: boolean) => (
+      <BackendStoresProvider stores={stores}>
+        <Transcript live={live} />
+      </BackendStoresProvider>
+    )
+    const view = render(panel(a.stores, true))
+    await act(settle)
+    expect(a.stores.conversationRuntime.getRuntimeSession(1)?.detail).toEqual(
+      detail("A")
+    )
+    expect(screen.getByRole("status")).toHaveTextContent(/^A$/)
+
+    // A hidden panel must not hold on to the old machine's cached snapshot.
+    b.stores.conversationRuntime.getState().actions.fetchDetail(1)
+    await settle()
+    view.rerender(panel(b.stores, false))
+    expect(screen.getByRole("status")).toHaveTextContent(/^B$/)
+    view.rerender(panel(b.stores, true))
+    act(() => {
+      b.stores.conversationRuntime.getState().actions.setLiveMessage(
+        1,
+        {
+          id: "reply",
+          role: "assistant",
+          startedAt: Date.now(),
+          content: [{ type: "text", text: " live" }],
+        },
+        true
+      )
+    })
+    expect(screen.getByRole("status")).toHaveTextContent(/^B live$/)
+    view.unmount()
   })
 
   it("isolates runtime external IDs, cached timelines, claims and release timers", async () => {

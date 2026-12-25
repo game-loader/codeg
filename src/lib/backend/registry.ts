@@ -30,8 +30,10 @@ export interface BackendLifetime {
   setStatus(status: BackendConnectionStatus, error?: string | null): void
 }
 
+export type BackendDisposeReason = "retire" | "window-close"
+
 export interface BackendRegistryResource {
-  dispose(): void
+  dispose(reason: BackendDisposeReason): void
 }
 
 export type BackendRuntimeFactory<T extends BackendRegistryResource> = (
@@ -115,7 +117,7 @@ export class BackendRegistry<T extends BackendRegistryResource> {
     if (previous) {
       previous.retired = true
       this.entries.delete(target.key)
-      previous.resource.dispose()
+      previous.resource.dispose("retire")
     }
 
     const generation = ++this.nextGeneration
@@ -172,7 +174,7 @@ export class BackendRegistry<T extends BackendRegistryResource> {
     if (!entry) return
     entry.retired = true
     this.entries.delete(key)
-    entry.resource.dispose()
+    entry.resource.dispose("retire")
     this.publish()
   }
 
@@ -212,7 +214,7 @@ export class BackendRegistry<T extends BackendRegistryResource> {
     this.entries.clear()
     for (const entry of entries) {
       entry.retired = true
-      entry.resource.dispose()
+      entry.resource.dispose("window-close")
     }
     this.publish()
     this.listeners.clear()
