@@ -100,7 +100,8 @@ jobs:
         include:
           - platform: darwin
             arch: arm64
-            runner: macos-26
+            # Cross-compile on Intel to avoid the hosted Apple Silicon queue.
+            runner: macos-26-intel
             target: aarch64-apple-darwin
             bundle: dmg
     steps:
@@ -132,40 +133,57 @@ jobs:
           name: frontend-dist
           path: out/
 
-      # Stage an actual native binary before Tauri's build.rs can create a
-      # development placeholder. Every matrix entry uses a native runner.
+      # Stage the target binaries before build.rs can create placeholders.
       - name: Stage and verify desktop sidecars
         shell: bash
         env:
           BUILD_TARGET: ${{ matrix.target }}
+          BUILD_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           pnpm tauri:prepare-sidecars --target "$BUILD_TARGET"
-          sidecar="src-tauri/binaries/codeg-mcp-$BUILD_TARGET"
-          test -s "$sidecar"
-          "$sidecar" --help | grep -F 'codeg-mcp --parent-connection-id'
-          "src-tauri/binaries/codeg-cli-$BUILD_TARGET" --version | grep -F 'codeg-cli '
+          mcp="src-tauri/binaries/codeg-mcp-$BUILD_TARGET"
+          cli="src-tauri/binaries/codeg-cli-$BUILD_TARGET"
           helper_app="src-tauri/binaries/codeg-computer-helper.app"
-          test -s "$helper_app/Contents/MacOS/codeg-computer-helper"
+          for exe in "$mcp" "$cli" "$helper_app/Contents/MacOS/codeg-computer-helper"; do
+            test -s "$exe"
+            test -x "$exe"
+            lipo "$exe" -verify_arch "$BUILD_ARCH"
+          done
           codesign --verify --strict "$helper_app"
+          # Only a native runner can execute the target binaries.
+          if [[ "$(uname -m)" == "$BUILD_ARCH" ]]; then
+            "$mcp" --help | grep -F 'codeg-mcp --parent-connection-id'
+            "$cli" --version | grep -F 'codeg-cli '
+          fi
 
       - name: Build desktop installer without release signing secrets
         env:
           BUILD_TARGET: ${{ matrix.target }}
           BUNDLE_FORMAT: ${{ matrix.bundle }}
         run: |
-          pnpm tauri build --target "$BUILD_TARGET" --bundles "$BUNDLE_FORMAT" \
+          # Keep the .app used to make the DMG for inspection before upload.
+          pnpm tauri build --target "$BUILD_TARGET" --bundles "app,$BUNDLE_FORMAT" \
             --config src-tauri/tauri.preview.conf.json -- --locked
 
-      - name: Collect installer
+      - name: Verify macOS bundle and collect installer
         shell: bash
         env:
           BUILD_TARGET: ${{ matrix.target }}
+          BUILD_ARCH: ${{ matrix.arch }}
           BUNDLE_FORMAT: ${{ matrix.bundle }}
           PACKAGE_NAME: codeg-desktop-${{ matrix.platform }}-${{ matrix.arch }}
         run: |
           set -euo pipefail
-          installers=(src-tauri/target/"$BUILD_TARGET"/release/bundle/"$BUNDLE_FORMAT"/*."$BUNDLE_FORMAT")
+          bundle="src-tauri/target/$BUILD_TARGET/release/bundle"
+          app="$bundle/macos/codeg.app"
+          codesign --verify --deep --strict "$app"
+          for exe in "$app"/Contents/MacOS/{codeg,codeg-mcp,codeg-cli} \
+            "$app/Contents/Helpers/codeg-computer-helper.app/Contents/MacOS/codeg-computer-helper"; do
+            file "$exe"
+            lipo "$exe" -verify_arch "$BUILD_ARCH"
+          done
+          installers=("$bundle/$BUNDLE_FORMAT"/*."$BUNDLE_FORMAT")
           test "${#installers[@]}" -eq 1
           test -s "${installers[0]}"
           mkdir -p release
