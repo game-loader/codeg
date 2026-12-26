@@ -113,6 +113,15 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
     // null on desktop IPC (no disconnect window) → no-op there.
     const offReconnect = backendPlatform.onTransportReconnect(() => {
       void useAppWorkspaceStore.getState().refreshConversations()
+      // A whole turn can start and finish offline. An idle snapshot then
+      // has no live reply and produces no turn-end edge. Use the same
+      // owner/stream guards as the missed conversation://changed events.
+      const runtime = backendStores.conversationRuntime
+      for (const session of runtime.getState().byConversationId.values()) {
+        if (session.detail && !session.pendingCleanup) {
+          syncOpenViewerDetail(session.detail.summary.id, runtime)
+        }
+      }
     })
 
     return () => {

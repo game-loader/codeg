@@ -20,6 +20,7 @@ import { useAgentDisplay } from "@/hooks/use-agent-display"
 import { useBackendStores } from "@/contexts/backend-stores-selection-context"
 import {
   useBackendAcademicApi,
+  useBackendPlatform,
   useBackendApi,
 } from "@/contexts/backend-client-context"
 import {
@@ -484,6 +485,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     ? backendStores.conversationRuntime.getRuntimeSession
     : standaloneGetRuntimeSession
   const backendAcademic = useBackendAcademicApi()
+  const platform = useBackendPlatform()
   const backendApi = useBackendApi()
 
   const t = useTranslations("Folder.conversation")
@@ -1070,10 +1072,11 @@ export const ConversationTabView = memo(function ConversationTabView({
   const connIsForOtherAgent =
     conn.agentType != null && conn.agentType !== selectedAgent
   const effectiveModes = connIsForOtherAgent
-    ? (getCachedSelectors(selectedAgent)?.modes ?? null)
+    ? (getCachedSelectors(selectedAgent, backendStoreSelection)?.modes ?? null)
     : conn.modes
   const effectiveConfigOptions = connIsForOtherAgent
-    ? (getCachedSelectors(selectedAgent)?.configOptions ?? null)
+    ? (getCachedSelectors(selectedAgent, backendStoreSelection)
+        ?.configOptions ?? null)
     : conn.configOptions
   // The live connection is ready for THIS tab only when it's connected AND its
   // cwd matches the tab's intended working dir. A just-retargeted chat draft (or
@@ -1721,13 +1724,16 @@ export const ConversationTabView = memo(function ConversationTabView({
       // turn completes, identical to enqueuing while already prompting. Stamp
       // the bounce so the flush backs off instead of immediately retrying.
       const onTurnInProgress = () => {
+        // The other client's completion can promote our rejected prompt
+        // before the busy response gets here. Roll it back before retrying.
+        removeOptimisticTurn(effectiveConversationId, optimisticTurn.id, {
+          alsoPromoted: true,
+        })
         if (opts?.onTurnInProgress) {
-          removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
           opts.onTurnInProgress()
           return
         }
         lastFlushBounceAtRef.current = Date.now()
-        removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
         // FIFO: the auto-flush draft WAS the queue head → return it to the
         // front; a direct send (queue was empty when it left) → tail. A held
         // prompt goes back holding its handle.
@@ -2277,18 +2283,21 @@ export const ConversationTabView = memo(function ConversationTabView({
         .slice(0, targetIndex)
         .reverse()
         .find((turn) => turn.role === "user")
-      rememberSentEdit({
-        id: clientMessageId,
-        conversationId: dbConvIdRef.current,
-        blocks,
-        replacedMessageId: agentMessageId,
-        anchor: before
-          ? {
-              agentMessageId: before.agent_message_id ?? null,
-              text: userTurnText(before),
-            }
-          : null,
-      })
+      rememberSentEdit(
+        {
+          id: clientMessageId,
+          conversationId: dbConvIdRef.current,
+          blocks,
+          replacedMessageId: agentMessageId,
+          anchor: before
+            ? {
+                agentMessageId: before.agent_message_id ?? null,
+                text: userTurnText(before),
+              }
+            : null,
+        },
+        platform.getActiveRemoteConnectionId()
+      )
       let sent = false
       try {
         // One request: the backend cuts the agent's session back to just
@@ -2372,6 +2381,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       getTimelineTurns,
       handleSend,
       mqGetQueueLength,
+      platform,
       refetchDetail,
       truncateAtTurn,
       t,
@@ -2574,7 +2584,9 @@ export const ConversationTabView = memo(function ConversationTabView({
         // too.)
         onTurnInProgress: () => {
           lastFlushBounceAtRef.current = Date.now()
-          removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
+          removeOptimisticTurn(effectiveConversationId, optimisticTurn.id, {
+            alsoPromoted: true,
+          })
           // A direct answer (never dequeued from the queue) re-queues at the
           // TAIL — it was sent after any already-queued items, so FIFO keeps it
           // behind them. (Only the auto-flush path, whose draft WAS the head,
@@ -2661,7 +2673,9 @@ export const ConversationTabView = memo(function ConversationTabView({
           // back the optimistic turn and re-queue at the tail so it isn't lost.
           onTurnInProgress: () => {
             lastFlushBounceAtRef.current = Date.now()
-            removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
+            removeOptimisticTurn(effectiveConversationId, optimisticTurn.id, {
+              alsoPromoted: true,
+            })
             mqEnqueue(draft, null)
           },
           // Nothing went out (no connection): noted, as on the composer path.

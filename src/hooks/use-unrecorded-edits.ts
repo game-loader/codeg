@@ -2,7 +2,11 @@
 
 import { useEffect, useRef } from "react"
 
-import { getFolderConversation } from "@/lib/api"
+import {
+  useBackendApi,
+  useBackendPlatform,
+} from "@/contexts/backend-client-context"
+import { useBackendStoreSelection } from "@/contexts/backend-stores-selection-context"
 import {
   forgetSentEdit,
   sentEditsOf,
@@ -22,8 +26,11 @@ const MAX_READS = 12
 const TAIL_TURNS = 200
 
 /** The agent answered the message in this tab, so it has it. */
-function answeredHere(runtimeId: number, editId: string): boolean {
-  const turns = getRuntimeSession(runtimeId)?.localTurns ?? []
+function answeredHere(
+  session: ReturnType<typeof getRuntimeSession>,
+  editId: string
+): boolean {
+  const turns = session?.localTurns ?? []
   const at = turns.findIndex((turn) => turn.id === editId)
   return at !== -1 && turns[at + 1]?.role === "assistant"
 }
@@ -47,6 +54,11 @@ export function useUnrecordedEdits({
   settled: boolean
   onUnrecorded: (edit: SentEdit) => void
 }): void {
+  const backendApi = useBackendApi()
+  const platform = useBackendPlatform()
+  const readSession =
+    useBackendStoreSelection()?.conversationRuntime.getRuntimeSession ??
+    getRuntimeSession
   const onUnrecordedRef = useRef(onUnrecorded)
   useEffect(() => {
     onUnrecordedRef.current = onUnrecorded
@@ -69,20 +81,25 @@ export function useUnrecordedEdits({
 
     const check = async (): Promise<void> => {
       if (waitsForPage()) return
-      const edits = sentEditsOf(conversationId).filter((edit) => {
-        if (!answeredHere(runtimeId, edit.id)) return true
+      const edits = sentEditsOf(
+        conversationId,
+        platform.getActiveRemoteConnectionId()
+      ).filter((edit) => {
+        if (!answeredHere(readSession(runtimeId), edit.id)) return true
         forgetSentEdit(edit.id)
         return false
       })
       if (edits.length === 0) return
       reads += 1
       const readAt = Date.now()
-      const turns = await getFolderConversation(conversationId, {
-        tailTurns: TAIL_TURNS,
-      }).then(
-        (detail) => detail.turns,
-        () => null
-      )
+      const turns = await backendApi
+        .getFolderConversation(conversationId, {
+          tailTurns: TAIL_TURNS,
+        })
+        .then(
+          (detail) => detail.turns,
+          () => null
+        )
       if (cancelled || waitsForPage()) return
       let waiting = false
       for (const edit of edits) {
@@ -108,5 +125,5 @@ export function useUnrecordedEdits({
       document.removeEventListener("visibilitychange", look)
       if (timer) clearTimeout(timer)
     }
-  }, [conversationId, runtimeId, settled])
+  }, [conversationId, runtimeId, settled, platform, backendApi, readSession])
 }

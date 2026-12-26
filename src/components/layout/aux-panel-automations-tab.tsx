@@ -29,7 +29,8 @@ import {
   requestAutomationsFocus,
   type AutomationsFocus,
 } from "@/lib/workbench-focus"
-import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { useAppWorkspaceStore as legacyWorkspace } from "@/stores/app-workspace-store"
+import { useBackendStores } from "@/contexts/backend-stores-selection-context"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "./git-toolbar-controls"
 import { AuxPanelEmptyState } from "./aux-panel-empty-state"
 import { AuxPanelNoFolderEmpty } from "./aux-panel-no-folder-empty"
@@ -65,6 +66,9 @@ export function AutomationsAuxTab() {
   const tAux = useTranslations("Folder.auxPanel")
   const { automations, refetch } = useAutomationsView()
   const projectFolderId = useActiveProjectFolderId()
+  const { workspace: useAppWorkspaceStore } = useBackendStores({
+    workspace: legacyWorkspace,
+  })
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const { setRoute } = useWorkbenchRoute()
   const { setOpen } = useAuxPanelContext()

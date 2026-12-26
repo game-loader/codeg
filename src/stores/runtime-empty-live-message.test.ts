@@ -70,6 +70,7 @@ function seed(
     liveOwnsActiveTurn?: boolean
     localTurns?: MessageTurn[]
     inFlightUserTurnId?: string | null
+    offset?: number
   }
 ) {
   const detail: DbConversationDetail = {
@@ -92,6 +93,7 @@ function seed(
     },
     turns,
     in_flight_user_turn_id: overrides.inFlightUserTurnId ?? null,
+    turns_offset: overrides.offset,
   }
   const next = new Map(useConversationRuntimeStore.getState().byConversationId)
   next.set(CID, {
@@ -167,6 +169,24 @@ describe("persisted-tail strip vs. a live message that renders nothing", () => {
 })
 
 describe("in-flight partial suppression vs. a live message that renders nothing", () => {
+  it("does not bring a saved partial back beside the completed live reply", () => {
+    const prompt = turn("sent", "user")
+    seed([prompt, turn("partial", "assistant")], {
+      inFlightUserTurnId: prompt.id,
+      localTurns: [prompt, turn("complete", "assistant")],
+    })
+    expect(timelineIds()).toEqual(["sent", "complete"])
+  })
+
+  it("drops only the partial when the prompt is outside a long tail window", () => {
+    seed([turn("summary", "system"), turn("partial", "assistant")], {
+      inFlightUserTurnId: "sent",
+      offset: 330,
+      liveMessage: replyLiveMessage,
+    })
+    expect(timelineIds()).toEqual(["summary", `live-${CID}-m1`])
+  })
+
   it("keeps the persisted partial while the turn has produced nothing yet", () => {
     seed([turn("u1", "user"), turn("a1", "assistant")], {
       liveMessage: promptingLiveMessage,

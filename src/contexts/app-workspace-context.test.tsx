@@ -2,6 +2,11 @@ import { act, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { AppWorkspaceProvider } from "@/contexts/app-workspace-context"
 import {
+  getTimelineTurns,
+  resetConversationRuntimeStore,
+  useConversationRuntimeStore,
+} from "@/stores/conversation-runtime-store"
+import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
@@ -30,6 +35,7 @@ const h = vi.hoisted(() => ({
   reconnectUnsubSpy: vi.fn(),
   folderReconnectUnsubSpy: vi.fn(),
   listAll: vi.fn(async () => [] as unknown[]),
+  detail: vi.fn(),
   listOpenFolders: vi.fn(async () => [] as unknown[]),
   listFolderGroups: vi.fn(async () => [] as unknown[]),
   listAllFolders: vi.fn(async () => [] as unknown[]),
@@ -84,6 +90,7 @@ vi.mock("@/lib/platform", () => ({
 }))
 
 vi.mock("@/lib/api", () => ({
+  getFolderConversation: h.detail,
   listAllConversations: h.listAll,
   listAllFolderDetails: h.listAllFolders,
   listOpenFolderDetails: h.listOpenFolders,
@@ -212,6 +219,8 @@ function emitFolder(change: FolderChange) {
 }
 
 beforeEach(() => {
+  resetConversationRuntimeStore()
+  h.detail.mockReset()
   h.handler = null
   h.folderHandler = null
   h.bulkHandler = null
@@ -325,6 +334,45 @@ describe("AppWorkspaceProvider conversation://changed sync", () => {
       h.reconnect?.()
     })
     expect(h.listAll).toHaveBeenCalledTimes(2)
+  })
+
+  it("recovers a whole turn missed offline without replacing a local send", async () => {
+    await mountProvider()
+    const actions = useConversationRuntimeStore.getState().actions
+    const prompt = {
+      id: "send",
+      role: "user" as const,
+      blocks: [{ type: "text" as const, text: "ping" }],
+      timestamp: "2026-01-01T00:00:01.000Z",
+    }
+    h.detail.mockImplementation(async (id: number) => ({
+      summary: makeSummary({ id }),
+      turns: [],
+    }))
+    await Promise.all([actions.refetchDetail(1), actions.refetchDetail(2)])
+    actions.appendOptimisticTurn(2, prompt, prompt.id)
+    actions.setSyncState(2, "awaiting_persist")
+    h.detail.mockClear().mockResolvedValue({
+      summary: makeSummary({ id: 1 }),
+      turns: [
+        prompt,
+        {
+          ...prompt,
+          id: "answer",
+          role: "assistant",
+          blocks: [{ type: "text", text: "pong" }],
+        },
+      ],
+    })
+    await act(async () => {
+      h.reconnect?.()
+    })
+    expect(getTimelineTurns(1).map((t) => t.turn.id)).toEqual([
+      "send",
+      "answer",
+    ])
+    expect(getTimelineTurns(2).map((t) => t.turn.id)).toEqual(["send"])
+    expect(h.detail).toHaveBeenCalledTimes(1)
   })
 
   it("disposes the subscription and reconnect handler on unmount", async () => {

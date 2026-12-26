@@ -11,7 +11,8 @@ import {
   isUnrenderedAgentTurnContent,
 } from "@/lib/background-agent"
 import type { EventEnvelope } from "@/lib/types"
-import { useConversationRuntimeActions } from "@/stores/conversation-runtime-store"
+import { useBackendStoreSelection } from "@/contexts/backend-stores-selection-context"
+import { useConversationRuntimeActions as useDefaultActions } from "@/stores/conversation-runtime-store"
 
 /**
  * Raise the "load background activity" notice on a conversation when its
@@ -40,7 +41,10 @@ export function useOutOfTurnContentNotice(
   // A stable handle, for an event-time read that must not go through an
   // effect-refreshed ref (see below).
   const connectionStore = useConnectionStore()
-  const { markOutOfTurnContent } = useConversationRuntimeActions()
+  const useRuntimeActions =
+    useBackendStoreSelection()?.conversationRuntime
+      .useConversationRuntimeActions ?? useDefaultActions
+  const { markOutOfTurnContent } = useRuntimeActions()
   useAcpEvent(
     useCallback(
       (envelope: EventEnvelope) => {

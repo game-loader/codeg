@@ -835,6 +835,9 @@ impl CodexParser {
                         let payload_type =
                             payload.get("type").and_then(|t| t.as_str()).unwrap_or("");
                         match payload_type {
+                            // Only copies within the same task can be echoes.
+                            // "continue" in the next task is another send.
+                            "task_started" => recent_user_records.clear(),
                             "user_message" => {
                                 let raw_text = payload
                                     .get("message")
@@ -4117,8 +4120,11 @@ impl CodexParser {
                                     });
                                 }
 
-                                if should_skip_duplicate_user_message(&messages, &blocks, timestamp)
-                                {
+                                if should_skip_duplicate_user_message(
+                                    messages.get(task_floor.0..).unwrap_or_default(),
+                                    &blocks,
+                                    timestamp,
+                                ) {
                                     continue;
                                 }
 
@@ -5371,7 +5377,9 @@ impl CodexParser {
                                             &mut item_prompt_claimed,
                                         );
                                         if should_skip_duplicate_user_message(
-                                            &messages, &blocks, timestamp,
+                                            messages.get(task_floor.0..).unwrap_or_default(),
+                                            &blocks,
+                                            timestamp,
                                         ) {
                                             continue;
                                         }
@@ -17864,6 +17872,42 @@ mod tests {
             "one prompt + two assistant messages; the envelopes and the \
              developer record are not turns"
         );
+    }
+
+    #[test]
+    fn repeated_prompts_in_separate_tasks_are_not_channel_echoes() {
+        let mut content = String::from(
+            "{\"timestamp\":\"2026-03-01T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"repeat\",\"cwd\":\"/tmp/demo\"}}\n",
+        );
+        for (i, kind) in ["task_started", "user_message", "agent_message"]
+            .into_iter()
+            .cycle()
+            .take(6)
+            .enumerate()
+        {
+            let line = serde_json::json!({
+                "timestamp": format!("2026-03-01T10:00:0{}Z", i + 1),
+                "type": "event_msg",
+                "payload": {
+                    "type": kind,
+                    "turn_id": format!("task-{}", i / 3),
+                    "message": if kind == "user_message" { "continue" } else { "ok" },
+                },
+            });
+            content.push_str(&line.to_string());
+            content.push('\n');
+        }
+        let detail = parse_rollout("repeat", &content, "repeat");
+        assert_eq!(
+            turn_texts(&detail),
+            vec![
+                ("user", Some("continue".into())),
+                ("assistant", Some("ok".into())),
+                ("user", Some("continue".into())),
+                ("assistant", Some("ok".into())),
+            ]
+        );
+        assert_eq!(summary_of("repeat-sum", &content).message_count, 4);
     }
 
     #[test]

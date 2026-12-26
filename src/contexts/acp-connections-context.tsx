@@ -10,6 +10,7 @@ import {
   useConversationRuntimeStore as legacyConversationRuntime,
   type ConversationRuntimeStoreInstance,
 } from "@/stores/conversation-runtime-store"
+import type { BackendStores } from "@/lib/backend/stores"
 import { useBackendStores } from "@/contexts/backend-stores-selection-context"
 import {
   useBackendApi,
@@ -1183,7 +1184,7 @@ const CONNECT_SETTLE_WAIT_TIMEOUT_MS = 15_000
 // Per-agentType cache for selectors (modes / configOptions).
 // Populated when real data arrives from the backend.
 // Used as UI-layer fallback when the connection hasn't received real data yet.
-const selectorsCache = new Map<
+const defaultSelectors = new Map<
   string,
   {
     modes: SessionModeStateInfo | null
@@ -1191,8 +1192,25 @@ const selectorsCache = new Map<
   }
 >()
 
-export function getCachedSelectors(agentType: string) {
-  return selectorsCache.get(agentType) ?? null
+// The same agent can advertise completely different models on another
+// machine. A retired backend must not seed its replacement, either.
+const backendSelectors = new WeakMap<BackendStores, typeof defaultSelectors>()
+
+function selectorsFor(stores: BackendStores | null) {
+  if (!stores) return defaultSelectors
+  let cache = backendSelectors.get(stores)
+  if (!cache) {
+    cache = new Map()
+    backendSelectors.set(stores, cache)
+  }
+  return cache
+}
+
+export function getCachedSelectors(
+  agentType: string,
+  stores: BackendStores | null
+) {
+  return selectorsFor(stores).get(agentType) ?? null
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -2182,7 +2200,8 @@ function foldCancelledTurnReport(
 
 function connectionsReducer(
   state: ConnectionsMap,
-  action: Action
+  action: Action,
+  selectorsCache: typeof defaultSelectors
 ): ConnectionsMap {
   switch (action.type) {
     case "CONNECTION_CREATED": {
@@ -2926,10 +2945,14 @@ function connectionsReducer(
     case "BATCH_TOOL_CALL_UPDATES": {
       let current = state
       for (const sub of action.actions) {
-        current = connectionsReducer(current, {
-          type: "TOOL_CALL_UPDATE",
-          ...sub,
-        })
+        current = connectionsReducer(
+          current,
+          {
+            type: "TOOL_CALL_UPDATE",
+            ...sub,
+          },
+          selectorsCache
+        )
       }
       return current
     }
@@ -4285,6 +4308,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     storage: legacyStorage,
     conversationRuntime: legacyConversationRuntime,
   })
+  const selectorsCache = selectorsFor(backendStoreSelection)
   const { getSavedPrefsForConnect, saveConfigPreference } =
     backendStores.storage.selectorPreferences
   const getConversationIdByExternalIdFromStore = backendStoreSelection
@@ -4998,7 +5022,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   const dispatch = useCallback(
     (action: Action) => {
       const prev = storeRef.current.connections
-      const next = connectionsReducer(prev, action)
+      const next = connectionsReducer(prev, action, selectorsCache)
       if (next === prev) return // no change
 
       if (action.type === "EVENT_APPLIED") {
@@ -5183,6 +5207,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       advertisedCommandScope,
       discardStreamingKey,
       mirrorsLiveMessage,
+      selectorsCache,
       notifyKeyListeners,
       notifyAllKeyListeners,
       getConversationIdByExternalIdFromStore,
@@ -7411,6 +7436,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       getConversationIdByExternalIdFromStore,
       useConversationRuntimeStore,
       backendStores,
+      selectorsCache,
       trustCursorFolder,
     ]
   )

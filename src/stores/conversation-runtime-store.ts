@@ -3175,6 +3175,68 @@ export function createConversationRuntimeStore(
     return changed ? nextTurns : turns
   }
 
+  // A mid-turn read can include earlier exchanges still held in localTurns.
+  // The parser renames both halves (turn-N vs the send id and live-…); the
+  // timeline's id check alone cannot recognise them. Match from the proven
+  // send boundary, never by looking for similar messages across the thread.
+  function coveredExchanges(
+    session: ConversationRuntimeSession,
+    detail: DbConversationDetail
+  ): { local: number; persisted: number } | null {
+    const {
+      localTurns: local,
+      batchBoundaryIndex,
+      batchBoundaryPrefixHash,
+    } = session
+    if (
+      !local.length ||
+      session.liveOwnsActiveTurn ||
+      batchBoundaryIndex === null ||
+      batchBoundaryPrefixHash === null
+    )
+      return null
+    const disk = detail.turns
+    const start = batchBoundaryIndex - turnsOffsetOf(detail)
+    if (
+      start < 0 ||
+      start >= disk.length ||
+      extendPrefixFingerprint(
+        detail.prefix_hash ?? FNV_SEED_HEX,
+        disk.slice(0, start)
+      ) !== batchBoundaryPrefixHash
+    )
+      return null
+
+    // The same answer may be split differently on disk. A completed round
+    // needs its own prompt and its reply, never just a matching prompt or
+    // the partial reply of a still-running turn.
+    const replyEnd = (turns: MessageTurn[], prompt: number) => {
+      let end = prompt + 1
+      while (turns[end]?.role === "assistant") end++
+      return end
+    }
+    let i = 0
+    let j = start
+    while (local[i]?.role === "user" && disk[j]?.role === "user") {
+      const prompt = local[i]
+      const saved = disk[j]
+      if (saved.id === detail.in_flight_user_turn_id) break
+      if (
+        prompt.agent_message_id && saved.agent_message_id
+          ? prompt.agent_message_id !== saved.agent_message_id
+          : userTurnContentKey(prompt) !== userTurnContentKey(saved)
+      )
+        break
+      const nextLocal = replyEnd(local, i)
+      const nextDisk = replyEnd(disk, j)
+      const reply = replyText(local.slice(i + 1, nextLocal))
+      if (!reply || reply !== replyText(disk.slice(j + 1, nextDisk))) break
+      i = nextLocal
+      j = nextDisk
+    }
+    return i ? { local: i, persisted: j } : null
+  }
+
   function reducer(
     state: ConversationRuntimeState,
     action: Action
@@ -3227,6 +3289,10 @@ export function createConversationRuntimeStore(
           ...(current.pendingDropLiveTurnIds ?? []),
         ]
         const dropIds = dropList.length ? new Set(dropList) : null
+        const covered =
+          keepAllLiveBuffers && !dropIds && !current.rebaseBatchOnNextLoad
+            ? coveredExchanges(current, action.detail)
+            : null
 
         // Retire overlay turns the refetched detail now covers: both sides
         // measure byte offsets of the SAME transcript, so `entry.watermark <=
@@ -3268,7 +3334,9 @@ export function createConversationRuntimeStore(
           backgroundTurns: nextBackgroundTurns,
           ...(isActivelyInteracting
             ? keepAllLiveBuffers
-              ? {}
+              ? covered
+                ? { localTurns: current.localTurns.slice(covered.local) }
+                : {}
               : { localTurns: [] }
             : { localTurns: [], optimisticTurns: [], liveMessage: null }),
         }
@@ -3298,7 +3366,10 @@ export function createConversationRuntimeStore(
         ) {
           nextSession.rebaseBatchOnNextLoad = false
           nextSession.pendingDropLiveTurnIds = undefined
-          const capture = recaptureBatchStart(nextSession)
+          const capture =
+            covered && nextSession.localTurns.length > 0
+              ? captureAt(action.detail, covered.persisted)
+              : recaptureBatchStart(nextSession)
           nextSession.historyAssistantBaseline = capture.baseline
           nextSession.batchBoundaryIndex = capture.boundaryIndex
           nextSession.batchBoundaryPrefixHash = capture.boundaryHash
@@ -4996,9 +5067,9 @@ export function createConversationRuntimeStore(
     // renders twice. Hide that persisted partial, but ONLY while the live message
     // is actually SHOWING a reply (`liveShowsReply`): that is what makes this a
     // choice between two renderings of one reply rather than a deletion. The
-    // moment the turn ends, `liveMessage` clears and the persisted copy (now
-    // complete) renders normally; the brief promote→refetch grace window can show
-    // a transient visible duplicate, never a hidden turn.
+    // moment the turn ends, `liveMessage` clears. The partial remains a partial
+    // until the next read: when the stamped prompt and its finished reply were
+    // promoted together, keep showing that reply alone.
     //
     // The in-flight prompt is identified authoritatively by the backend, which
     // reports the id of the persisted user turn it stamped as the in-flight one
@@ -5035,7 +5106,17 @@ export function createConversationRuntimeStore(
     // `liveShowsReply`, not `liveMessage !== null`: this hides a persisted
     // assistant turn because the live stream is showing that reply, so a live
     // message rendering nothing may not stand in for it.
-    const canSuppressInFlightPartial = !hasLiveOrLocalReply && liveShowsReply
+    const promotedReply =
+      !liveShowsReply &&
+      inFlightPromptId !== null &&
+      session.localTurns.some(
+        (turn, index, turns) =>
+          turn.role === "user" &&
+          turn.id === inFlightPromptId &&
+          turns[index + 1]?.role === "assistant"
+      )
+    const canSuppressInFlightPartial =
+      !hasLiveOrLocalReply && (liveShowsReply || promotedReply)
     let inFlightPromptIdx = -1
     if (canSuppressInFlightPartial && inFlightPromptId !== null) {
       inFlightPromptIdx = persistedTurns.findIndex(
@@ -5049,8 +5130,16 @@ export function createConversationRuntimeStore(
         }
       }
     }
+    // The server stamps the full parse BEFORE cropping it. In a long
+    // tool-heavy turn even the lookback can end inside the reply; the entire
+    // tail then follows the stamped prompt. Keep system markers either way.
+    const promptBeforeWindow =
+      canSuppressInFlightPartial &&
+      inFlightPromptId !== null &&
+      inFlightPromptIdx === -1 &&
+      turnsOffsetOf(detail) > 0
     const visiblePersistedTurns =
-      inFlightPromptIdx === -1
+      inFlightPromptIdx === -1 && !promptBeforeWindow
         ? persistedTurns
         : persistedTurns.filter(
             (t, i) => i <= inFlightPromptIdx || t.role !== "assistant"

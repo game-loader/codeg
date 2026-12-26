@@ -21,6 +21,7 @@ import type {
 } from "@/lib/types"
 import { extendPrefixFingerprint, FNV_SEED_HEX } from "@/lib/turn-window"
 import {
+  getTimelineTurns,
   resetConversationRuntimeStore,
   sessionHoldsOnlyLiveReply,
   useConversationRuntimeStore,
@@ -199,6 +200,36 @@ afterEach(() => {
 })
 
 describe("windowed fetch/refetch", () => {
+  it("shows a completed exchange once when a refresh keeps the next send live", async () => {
+    const history = FULL.slice(0, 2)
+    seed({ detail: windowedDetail(0, { turns: history, turns_total: 2 }) })
+    const send = (id: string) =>
+      actions().appendOptimisticTurn(CID, { ...FULL[2], id }, id)
+    send("send-1")
+    actions().completeTurn(CID, {
+      id: "reply-1",
+      role: "assistant",
+      content: [{ type: "text", text: "turn-3" }],
+      startedAt: Date.parse(ts(3)),
+    })
+    // The user really did send the same text twice. The parser assigns
+    // different ids to the saved copy of the first exchange.
+    send("send-2")
+    const disk = [...history, FULL[2], FULL[3], { ...FULL[2], id: "send-2" }]
+    mockGet.mockResolvedValue(
+      windowedDetail(0, {
+        turns: disk,
+        turns_total: disk.length,
+        in_flight_user_turn_id: "send-2",
+      })
+    )
+    await actions().refetchDetail(CID)
+    expect(getTimelineTurns(CID).map(({ turn }) => turn.blocks)).toEqual(
+      disk.map((turn) => turn.blocks)
+    )
+    expect(session()?.optimisticTurns.map((t) => t.id)).toEqual(["send-2"])
+  })
+
   it.each([true, false])(
     "checks the draft stream when the reload lands (finished: %s)",
     async (finished) => {

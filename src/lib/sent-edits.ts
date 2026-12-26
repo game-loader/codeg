@@ -128,11 +128,12 @@ function put(edit: SentEdit): void {
 /** Keep an edited message until its record is seen. Called before the send:
  *  the cut it asks for may outlive this window. */
 export function rememberSentEdit(
-  edit: Omit<SentEdit, "remoteId" | "sentAt" | "sentText">
+  edit: Omit<SentEdit, "remoteId" | "sentAt" | "sentText">,
+  remoteId = getActiveRemoteConnectionId()
 ): void {
   put({
     ...edit,
-    remoteId: getActiveRemoteConnectionId(),
+    remoteId,
     sentAt: Date.now(),
   })
 }
@@ -152,8 +153,10 @@ export function takeSentEdit(id: string): SentEdit | null {
 }
 
 /** The edits still kept for a conversation, oldest first. */
-export function sentEditsOf(conversationId: number): SentEdit[] {
-  const remoteId = getActiveRemoteConnectionId()
+export function sentEditsOf(
+  conversationId: number,
+  remoteId = getActiveRemoteConnectionId()
+): SentEdit[] {
   const edits: SentEdit[] = []
   for (const id of new Set([...inMemory.keys(), ...storedIds()])) {
     const edit = resolve(id)

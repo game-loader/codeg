@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react"
+import { useBackendStoreSelection } from "@/contexts/backend-stores-selection-context"
 import type { PromptRewindTarget } from "@/lib/api"
 import {
   useAcpActions,
@@ -262,6 +263,7 @@ export function connectionStatusOf(
 }
 
 export function useConnection(contextKey: string): UseConnectionReturn {
+  const backendStoreSelection = useBackendStoreSelection()
   const store = useConnectionStore()
   const actions = useAcpActions()
 
@@ -336,7 +338,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const selectorsLocked = connection?.selectorsLocked ?? false
   const sessionId = connection?.sessionId ?? null
   const cached = connection?.agentType
-    ? getCachedSelectors(connection.agentType)
+    ? getCachedSelectors(connection.agentType, backendStoreSelection)
     : null
   const hasCachedSelectors = cached !== null
   const connectedWorkingDir = connection?.workingDir ?? null

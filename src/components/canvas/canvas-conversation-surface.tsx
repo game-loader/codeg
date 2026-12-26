@@ -507,10 +507,11 @@ export function CanvasConversationSurface({
       : "connecting"
     : connStatus
   const effectiveModes = connIsForOtherAgent
-    ? (getCachedSelectors(agentType)?.modes ?? null)
+    ? (getCachedSelectors(agentType, backendStoreSelection)?.modes ?? null)
     : conn.modes
   const effectiveConfigOptions = connIsForOtherAgent
-    ? (getCachedSelectors(agentType)?.configOptions ?? null)
+    ? (getCachedSelectors(agentType, backendStoreSelection)?.configOptions ??
+      null)
     : conn.configOptions
   const connectionCommands = connIsForOtherAgent ? null : conn.availableCommands
 

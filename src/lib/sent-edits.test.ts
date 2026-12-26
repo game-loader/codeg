@@ -54,6 +54,23 @@ beforeEach(() => {
 })
 
 describe("sent edits", () => {
+  it("keeps edits for the same row on two hosts separate across restart", () => {
+    remember("local")
+    rememberSentEdit(
+      {
+        id: "remote",
+        conversationId: 7,
+        blocks: [{ type: "text", text: "remote edit" }],
+        anchor: null,
+        replacedMessageId: "old",
+      },
+      12
+    )
+    resetSentEditsMemoryForTests()
+    expect(sentEditsOf(7, null).map((e) => e.id)).toEqual(["local"])
+    expect(sentEditsOf(7, 12).map((e) => e.id)).toEqual(["remote"])
+  })
+
   it("survive a restart, images included", () => {
     remember("e1")
     resetSentEditsMemoryForTests()
