@@ -1641,7 +1641,7 @@
 
 /* ===== 结构性 chrome 分隔线加强色 --ws-chrome-border =====
    挂 .ws-chrome-border 的 chrome 细分隔线：文件夹标题栏·窄屏路由条·aux 标签条底边、状态栏顶边、
-   自动化页的外框与分节线等。岛里的标题行（IslandHeader 的 border-border/50）不在此列：
+   自动化页的外框与分节线等。岛里的分割线（border-border/50）不在此列：
    开图时岛把 --border 换成 --ws-island-line（见下方 Islands 一节），跟着岛里的其它分割线走。
    这些持久的 chrome 细分隔线原本用主题 --border（浅色主题=0.922 灰，在浅色磨砂面上几乎看不见；深色
    主题=白/10%）。开启背景图后（默认遮罩 0.82 把画面veil向 --background），它们常被冲淡看不清（用户
@@ -1720,6 +1720,15 @@
   );
 }
 
+/* 断线提示胶囊（components/connection/connection-notice.tsx）浮在输入框上方时，会话末尾多留
+   一段可滚动的空间，最后一行能滚到胶囊之上。用滚动容器的伪元素而不是内容的内边距：内容和
+   视口的尺寸都不变，贴底跟随不会触发，画面上什么都不动。 */
+[role="log"] > div:first-of-type::after {
+  content: "";
+  display: block;
+  height: var(--connection-notice-room, 0px);
+}
+
 /* ===== 桌面工作区的 Islands 布局 =====
    工作区底下是一层底色（canvas），会话、文件、终端、右栏、整页路由各是一座圆角的岛，
    岛与岛之间隔一道缝（--island-gap），缝本身就是拖拽把手（ResizableHandle variant="gap"）。
@@ -1734,7 +1743,7 @@
      var() 在声明它的元素上代入：主题变量写在根元素上，这几行也写在根元素上，所以能跟随。
    - 缝在悬停 / 拖动时正中浮出一枚小握把（--gap-hover / --gap-drag），缝本身不染色、不画线。
    - 岛的圆角是 --radius-xl，跟随外观里的圆角滑块（0 时是方角）。
-   - 缝用 rem，随缩放档位等比；宽松档由 <html data-island-gap="roomy"> 切换（外观设置）。 */
+   - 缝用 rem，随缩放档位等比；默认是适中档，紧凑 / 宽松由 <html data-island-gap> 切换（外观设置）。 */
 :root {
   --island-gap: 0.375rem;
   --canvas: var(--muted);
@@ -1747,8 +1756,11 @@
   --ws-island-edge: color-mix(in oklch, var(--foreground) 16%, transparent);
   --ws-island-line: color-mix(in oklch, var(--foreground) 24%, transparent);
 }
+:root[data-island-gap="compact"] {
+  --island-gap: 0.25rem;
+}
 :root[data-island-gap="roomy"] {
-  --island-gap: 0.625rem;
+  --island-gap: 0.5rem;
 }
 /* 暗色的 --background 本身已经接近黑（L≈0.13–0.15），再往黑里压拉不开差距——岛和底色
    几乎同色。所以暗色反过来：底色就是 --background，岛往上一层用 --card（和弹层、卡片
@@ -1945,7 +1957,7 @@
   background-color: color-mix(in srgb, var(--primary) 15%, transparent);
 }
 
-/* 岛标题行（右栏各页签、终端）左右的留白：圆角大时跟着加大，标题和按钮不会压到圆弧上。 */
+/* 岛里首行（终端标签条、驾驭工程的分区标签）左右的留白：圆角大时跟着加大，标题和按钮不会压到圆弧上。 */
 .island-px {
   padding-inline-start: max(0.75rem, calc(var(--radius-xl) * 0.6));
   padding-inline-end: max(0.5rem, calc(var(--radius-xl) * 0.45));
@@ -2702,9 +2714,7 @@
    (centre 0.875rem), the words the same 0.75rem past the ring (a 1rem ring in
    a 1.75rem column). A child ring is 1rem (0.375rem–1.375rem), a child
    dot 0.375rem (0.6875rem–1.0625rem). Like the main rail, a segment stops
-   0.125rem short of the next marker — the group's foot included — and the
-   last row of a list with no foot (a folded group's live member) has one only
-   beside its open panel. */
+   0.125rem short of the next marker — the group's foot included. */
 .activity-children {
   position: relative;
   margin-top: 0.125rem;
@@ -4209,7 +4219,8 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    on hover, where the label widens its fade to clear the button (above); idle
    titles keep the full width and tabs never reflow-widen on hover. General (not
    workspace-bg gated). */
-.browser-tab-item[data-active="true"] .browser-tab-content {
+.browser-tab-item[data-active="true"]
+  .browser-tab-content:not(.island-tab-content) {
   padding-right: 1.5rem;
 }
 
@@ -4332,6 +4343,27 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    right, by the island's top-right corner. */
 .browser-tab-strip {
   padding-inline-start: max(0.5rem, calc(var(--radius-xl) + var(--radius-md)));
+}
+/* A lone seated tab at the island's END (the sidebar's list tools, by its
+   top-right corner — `IslandTabStrip end`): the same inset, on that side. */
+.browser-tab-strip.island-tab-strip-end {
+  padding-inline-start: 0;
+  padding-inline-end: max(0.5rem, calc(var(--radius-xl) + var(--radius-md)));
+}
+
+/* The tab strips' maximize/restore buttons show while the pointer is over
+   their column (its strip or its island — `data-ws-column`, workspace
+   layout) or they have keyboard focus. A device that can't hover keeps them
+   shown. */
+.ws-column-hover-reveal {
+  transition-property: opacity, color, background-color;
+  transition-duration: 150ms;
+  transition-timing-function: ease;
+}
+@media (hover: hover) {
+  [data-ws-column]:not(:hover) .ws-column-hover-reveal:not(:focus-visible) {
+    opacity: 0;
+  }
 }
 
 /* On the islands the seat reaches out over both feet and draws their arc of

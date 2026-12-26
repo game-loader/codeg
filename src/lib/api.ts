@@ -795,6 +795,7 @@ export type SettingsSection =
   | "collaboration"
   | "browser"
   | "computer-use"
+  | "voice"
   | "version-control"
   | "shortcuts"
   | "system"
@@ -4648,8 +4649,14 @@ export function createBackendApi(binding: BackendApiBinding) {
 
   // Work tasks
 
-  async function workTaskList(folderId?: number | null): Promise<WorkTask[]> {
-    return transport.call("work_task_list", { folderId: folderId ?? null })
+  async function workTaskList(
+    folderId?: number | null,
+    ids?: readonly number[]
+  ): Promise<WorkTask[]> {
+    return transport.call("work_task_list", {
+      folderId: folderId ?? null,
+      ...(ids ? { ids } : {}),
+    })
   }
 
   async function workTaskGet(id: number): Promise<WorkTask> {

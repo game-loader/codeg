@@ -60,7 +60,10 @@ import {
 } from "@/components/message/selection-ask-composer"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useAskDrawerStore } from "./use-ask-drawer-store"
-import { useAcpAgents } from "@/hooks/use-acp-agents"
+import {
+  useAgentAvailability,
+  useAgentFallback,
+} from "@/hooks/use-agent-availability"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 
 import { FolderTabsEmptyState } from "@/components/conversations/folder-tabs-empty-state"
@@ -90,12 +93,13 @@ import { FeedbackDialog } from "@/components/chat/feedback-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
-import { AgentSelector } from "@/components/chat/agent-selector"
+import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ChatInput } from "@/components/chat/chat-input"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { AcademicContextBar } from "@/components/academic/academic-context-bar"
 import { ResearchShortcuts } from "@/components/academic/research-shortcuts"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
+import { CHAT_DOCK_PX } from "@/lib/chat-content-width"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
 import { stableTabViewOrder } from "@/lib/tab-view-order"
@@ -149,10 +153,18 @@ import {
   promptExtensionMarkOf,
   sessionHoldsOnlyLiveReply,
   userTurnExtensionFieldsOf,
+  userTurnText,
 } from "@/stores/conversation-runtime-store"
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
 import { useOutOfTurnContentNotice } from "@/hooks/use-out-of-turn-content-notice"
+import { useUnrecordedEdits } from "@/hooks/use-unrecorded-edits"
+import {
+  forgetSentEdit,
+  noteSentText,
+  rememberSentEdit,
+  type SentEdit,
+} from "@/lib/sent-edits"
 import {
   buildSteerPayload,
   extractUserImagesFromDraft,
@@ -198,7 +210,10 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { reportTabQueuedWork } from "@/lib/tab-queued-work"
-import { useConversationExport } from "./use-conversation-export"
+import {
+  hasExportableTranscript,
+  useConversationExport,
+} from "./use-conversation-export"
 import {
   projectRuntimeSessionDetails,
   resolveActiveSessionDetailsFromSnapshot,
@@ -476,7 +491,6 @@ export const ConversationTabView = memo(function ConversationTabView({
   // (same keys the composer's own mid-turn send reports).
   const tCmp = useTranslations("Folder.chat.messageInput")
   const tWelcome = useTranslations("Folder.chat.welcomeInputPanel")
-  const tDiag = useTranslations("DiagnosticsSettings")
   const sharedT = useTranslations("Folder.chat.shared")
   const tMessageList = useTranslations("Folder.chat.messageList")
   const tAsyncTasks = useTranslations("Folder.chat.asyncTasks")
@@ -628,12 +642,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     conversationId != null ? null : getSavedModeId(agentType)
   )
   const [sendSignal, setSendSignal] = useState(0)
-  const [agentsLoaded, setAgentsLoaded] = useState(false)
-  const [usableAgentCount, setUsableAgentCount] = useState(0)
   const [composerDiagnosticsOpen, setComposerDiagnosticsOpen] = useState(false)
-  const [agentConnectError, setAgentConnectError] = useState<string | null>(
-    null
-  )
   const [hasSentMessage, setHasSentMessage] = useState(false)
   // One inbox for everything pushed into this tab's composer from outside it:
   // quoted transcript selections (append) and handed-back sends. Exactly one
@@ -784,11 +793,14 @@ export const ConversationTabView = memo(function ConversationTabView({
         // The composer is gated on a live connection (no offline compose), and
         // the connection needs this scratch dir. If the mkdir fails the draft
         // would otherwise sit with a permanently disabled composer and no
-        // explanation — surface it on the welcome screen's error banner so the
-        // user can re-enter chat mode to retry.
+        // explanation — notify, so the user can re-enter chat mode to retry.
         console.error("[ConversationTabView] prepare chat dir:", e)
         if (mountedRef.current) {
-          setAgentConnectError(tWelcome("prepareSessionFailed"))
+          notify({
+            level: "error",
+            key: `prepare-session:${tabId}`,
+            title: tWelcome("prepareSessionFailed"),
+          })
         }
       } finally {
         prepareChatDirPendingRef.current = false
@@ -816,7 +828,6 @@ export const ConversationTabView = memo(function ConversationTabView({
     if (agentType === selectedAgentRef.current) return
     setDraftAgentType(agentType)
     setModeId(getSavedModeId(agentType))
-    setAgentConnectError(null)
   }, [agentType, conversationId, getSavedModeId])
 
   // Gate the auto-fetch on VISIBILITY, not on mount. Every open tab stays
@@ -926,28 +937,20 @@ export const ConversationTabView = memo(function ConversationTabView({
   // connect. Rather than firing a doomed (and racy) auto-connect whose only
   // outcome is a transient "not installed" toast, we skip the connect and
   // surface a persistent install prompt instead (see composerBlockedMessage).
-  const { agents: acpAgents } = useAcpAgents()
-  const selectedAgentNotInstalled = useMemo(() => {
-    const info = acpAgents.find((a) => a.agent_type === selectedAgent)
-    return (
-      info != null && info.enabled && info.available && !info.installed_version
-    )
-  }, [acpAgents, selectedAgent])
-  // Claude Code / Codex install a separate ACP adapter package rather than the
-  // vendor CLI, so the generic "not installed" banner reads as wrong to anyone
-  // who has `claude`/`codex` in their terminal. Name the adapter instead.
-  const selectedAgentIsAcpAdapter = useMemo(
-    () =>
-      acpAgents.find((a) => a.agent_type === selectedAgent)?.is_acp_adapter ===
-      true,
-    [acpAgents, selectedAgent]
-  )
+  const {
+    usable: selectedAgentUsable,
+    notInstalled: selectedAgentNotInstalled,
+    noneEnabled: noAgentEnabled,
+    blockedMessage: agentBlockedMessage,
+  } = useAgentAvailability(selectedAgent)
   const canAutoConnect =
     (!hasPersistedConversation || runtimeVisible || heldDetail) &&
-    (hasPersistedConversation || (agentsLoaded && usableAgentCount > 0)) &&
+    // A draft waits for the registry, and for an agent it can run
+    // (`useAgentFallback` moves it off one it can't).
+    (hasPersistedConversation || selectedAgentUsable) &&
     !awaitingHistoricalSessionId &&
     // Skip the doomed auto-connect for a not-installed agent ONLY in the draft
-    // surfaces, where the persistent install banner explains it instead. A
+    // surfaces, where the agent settings explain it instead. A
     // persisted conversation keeps its existing connect-and-surface-the-error
     // behavior (its agent can't be swapped from the picker anyway).
     !(selectedAgentNotInstalled && !hasPersistedConversation) &&
@@ -1097,7 +1100,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // disables its send affordance instead of inviting a submit handleSend rejects.
   // While the live connection still belongs to a different agent, present the
   // selected agent's real state: "disconnected" when it isn't installed (the
-  // install banner explains why), otherwise "connecting" (the switch is in
+  // agent settings say why), otherwise "connecting" (the switch is in
   // flight). Only ever differs from connStatus during those transient windows.
   const composerConnStatus = connIsForOtherAgent
     ? selectedAgentNotInstalled
@@ -1175,19 +1178,12 @@ export const ConversationTabView = memo(function ConversationTabView({
     selectedModeIdRef.current = selectedModeId
   }, [selectedModeId])
 
-  // The single blocking message shown in the composer's inline banner (clicking
-  // it opens Agent Settings). The not-installed prompt takes priority: it's the
+  // Why the selected agent can't run, shown in the composer's agent settings
+  // (and marked on their chip). The not-installed prompt takes priority: it's the
   // actionable one and, unlike the connect-time toast, it's deterministic — it
   // appears the moment a not-installed agent is selected, independent of whether
   // a (deduped/superseded) connect attempt ever reached the preflight.
-  const composerBlockedMessage = selectedAgentNotInstalled
-    ? tWelcome(
-        selectedAgentIsAcpAdapter
-          ? "agentAdapterNotInstalled"
-          : "agentNotInstalled",
-        { agent: getAgentLabel(selectedAgent) }
-      )
-    : (autoConnectError ?? agentConnectError)
+  const composerBlockedMessage = agentBlockedMessage ?? autoConnectError
 
   useEffect(() => {
     if (connSessionId) {
@@ -1283,6 +1279,12 @@ export const ConversationTabView = memo(function ConversationTabView({
     setResendsPending((count) => Math.max(0, count + (pending ? 1 : -1)))
   }, [])
 
+  // The next message to go out is open for editing: it waits, and the ones
+  // behind it with it, until the edit is saved or cancelled. Sent as it was, it
+  // would go out a second time with the correction.
+  const queueHeadInEdit =
+    mqEditingItemId !== null && msgQueue[0]?.id === mqEditingItemId
+
   // Flush queued messages whenever the agent is idle. This is the queue's send
   // engine, covering BOTH:
   //   - the normal case: a message queued while the agent was prompting, sent
@@ -1311,6 +1313,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     if (queueSteerInFlight) return
     if (resendsPending > 0) return
     if (editInFlight) return
+    if (queueHeadInEdit) return
     if (msgQueue.length === 0) return
     // setTimeout (not microtask) so a COMPLETE_TURN commit settles first AND so
     // a just-bounced retry waits out the backoff window before re-sending.
@@ -1347,6 +1350,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     resendsPending,
     queueSteerInFlight,
     editInFlight,
+    queueHeadInEdit,
   ])
 
   // Mirror the connection's liveMessage into the runtime session OUTSIDE React.
@@ -1362,8 +1366,11 @@ export const ConversationTabView = memo(function ConversationTabView({
   // is owned by COMPLETE_TURN (nulls liveMessage); unmount clearing by
   // releaseRuntimeSession. `tabId` is the connection contextKey.
   useEffect(() => {
-    return acpActions.registerLiveMessageSink(tabId, (liveMessage, isLive) =>
-      setLiveMessage(effectiveConversationId, liveMessage, isLive)
+    return acpActions.registerLiveMessageSink(
+      tabId,
+      (liveMessage, isLive) =>
+        setLiveMessage(effectiveConversationId, liveMessage, isLive),
+      effectiveConversationId
     )
   }, [acpActions, tabId, effectiveConversationId, setLiveMessage])
 
@@ -1426,19 +1433,17 @@ export const ConversationTabView = memo(function ConversationTabView({
           return
         }
         if (envelope.type === "prompt_rewritten") {
-          appendViewerUserTurn(
-            effectiveConversationId,
-            buildUserTurnFromMessageBlocks(
-              envelope.message_id,
-              displayCopyBlocks(envelope.display)
-            ),
-            {
-              rewrite: {
-                sendId: envelope.send_id,
-                extensions: envelope.extensions,
-              },
-            }
+          const turn = buildUserTurnFromMessageBlocks(
+            envelope.message_id,
+            displayCopyBlocks(envelope.display)
           )
+          noteSentText(envelope.message_id, userTurnText(turn))
+          appendViewerUserTurn(effectiveConversationId, turn, {
+            rewrite: {
+              sendId: envelope.send_id,
+              extensions: envelope.extensions,
+            },
+          })
           return
         }
         // A mid-turn message an extension rewrote, steered into the running
@@ -1642,7 +1647,11 @@ export const ConversationTabView = memo(function ConversationTabView({
       const sendOwnTab = ownTab
 
       if (!hasPersistedConversation && !canAutoConnect) {
-        setAgentConnectError(tWelcome("enableAgentFirstPlaceholder"))
+        notify({
+          level: "warning",
+          key: `enable-agent-first:${tabId}`,
+          title: tWelcome("enableAgentFirstPlaceholder"),
+        })
         return
       }
       // Connected AND the connection's cwd matches this tab's working dir. Bare
@@ -1982,7 +1991,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           //      welcome screen never returns and the list is empty),
           //   4. re-seed the draft text — message-input clears it synchronously on
           //      send, so without this the user's prompt is lost on failure,
-          //   5. surface the error on the welcome banner so it isn't silent.
+          //   5. notify, so the failure isn't silent.
           removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
           setSyncState(effectiveConversationId, "idle")
           setHasSentMessage(false)
@@ -1994,7 +2003,11 @@ export const ConversationTabView = memo(function ConversationTabView({
             )
           }
           if (mountedRef.current) {
-            setAgentConnectError(tWelcome("createConversationFailed"))
+            notify({
+              level: "error",
+              key: `create-conversation:${tabId}`,
+              title: tWelcome("createConversationFailed"),
+            })
           }
         } finally {
           createConversationPendingRef.current = false
@@ -2218,9 +2231,11 @@ export const ConversationTabView = memo(function ConversationTabView({
         })
         return false
       }
-      const target = getTimelineTurns(effectiveConversationId)
-        .map((entry) => entry.turn)
-        .find((turn) => turn.id === turnId)
+      const timeline = getTimelineTurns(effectiveConversationId).map(
+        (entry) => entry.turn
+      )
+      const targetIndex = timeline.findIndex((turn) => turn.id === turnId)
+      const target = timeline[targetIndex]
       // The agent's own id for the message: the parser's, or the one the
       // post-turn reparse put on a message this session sent.
       const agentMessageId = target?.agent_message_id
@@ -2254,13 +2269,34 @@ export const ConversationTabView = memo(function ConversationTabView({
       } = { outcome: "sent", reason: "other" }
       editInFlightRef.current = true
       setEditInFlight(true)
+      const blocks: PromptInputBlock[] = [{ type: "text", text }, ...images]
+      // Kept until the agent has written the edited message down: once the
+      // session is cut, a stop before that leaves neither version in it (see
+      // `useUnrecordedEdits`). Dropped again below when nothing was sent.
+      const before = timeline
+        .slice(0, targetIndex)
+        .reverse()
+        .find((turn) => turn.role === "user")
+      rememberSentEdit({
+        id: clientMessageId,
+        conversationId: dbConvIdRef.current,
+        blocks,
+        replacedMessageId: agentMessageId,
+        anchor: before
+          ? {
+              agentMessageId: before.agent_message_id ?? null,
+              text: userTurnText(before),
+            }
+          : null,
+      })
+      let sent = false
       try {
         // One request: the backend cuts the agent's session back to just
         // before the message and admits the edited prompt in the same step,
         // under the prompt lock every other prompt, fork and rewind takes —
         // nothing can come between the cut and the edited message.
         const sending = handleSend(
-          { blocks: [{ type: "text", text }, ...images], displayText: text },
+          { blocks, displayText: text },
           selectedModeIdRef.current,
           {
             fromEdit: true,
@@ -2302,6 +2338,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           return false
         }
         if (result.outcome === "failed") return false
+        sent = true
         // Sent: the agent's session is cut and the edited message is its turn.
         // Cut the view the same way, keeping the new prompt, and anchor the
         // new batch on what is left (the reparse that names its reply — "fork
@@ -2323,6 +2360,8 @@ export const ConversationTabView = memo(function ConversationTabView({
         setSendSignal((prev) => prev + 1)
         return true
       } finally {
+        // The editor still holds the text.
+        if (!sent) forgetSentEdit(clientMessageId)
         editInFlightRef.current = false
         setEditInFlight(false)
       }
@@ -2339,6 +2378,30 @@ export const ConversationTabView = memo(function ConversationTabView({
       useConversationRuntimeStore,
     ]
   )
+
+  // An edited message stopped before the agent wrote it down: the message it
+  // replaced is cut away and the agent never saw this one. Off the thread and
+  // back into the composer, where it can be sent again.
+  const handleUnrecordedEdit = useCallback(
+    (edit: SentEdit) => {
+      removeOptimisticTurn(effectiveConversationId, edit.id, {
+        alsoPromoted: true,
+      })
+      handBackToComposer(edit.blocks)
+      notify({
+        level: "warning",
+        key: `edit-message-unrecorded:${edit.id}`,
+        title: t("editMessageUnrecorded"),
+      })
+    },
+    [effectiveConversationId, handBackToComposer, removeOptimisticTurn, t]
+  )
+  useUnrecordedEdits({
+    conversationId: dbConversationId ?? null,
+    runtimeId: effectiveConversationId,
+    settled: connStatus === "connected" && !editInFlight,
+    onUnrecorded: handleUnrecordedEdit,
+  })
 
   /** Stop one AIR async task. Returns the adapter's verdict so the row can
    *  release its button; `false` (the adapter declined) is reported, because
@@ -2414,7 +2477,6 @@ export const ConversationTabView = memo(function ConversationTabView({
 
       setDraftAgentType(nextAgentType)
       setModeId(getSavedModeId(nextAgentType))
-      setAgentConnectError(null)
       // Real user click — clear the provisional flag so TabProvider's
       // correction effect leaves this tab alone.
       confirmDraftAgent(tabId, nextAgentType)
@@ -2422,8 +2484,8 @@ export const ConversationTabView = memo(function ConversationTabView({
     [confirmDraftAgent, tabId, getSavedModeId]
   )
 
-  // AgentSelector auto-fallback: the requested default agent was missing
-  // or unavailable, so it picked a substitute on its own. Sync local UI
+  // The automatic fallback: the requested default agent was missing or
+  // unavailable, so a substitute was picked (`useAgentFallback`). Sync local UI
   // state (so the connection points at the right agent immediately) but
   // mark the tab as still provisional — TabProvider's correction effect
   // will re-resolve against the folder's saved default once all three
@@ -2435,7 +2497,6 @@ export const ConversationTabView = memo(function ConversationTabView({
 
       setDraftAgentType(nextAgentType)
       setModeId(getSavedModeId(nextAgentType))
-      setAgentConnectError(null)
       setDraftAgentFromFallback(tabId, nextAgentType)
     },
     [setDraftAgentFromFallback, tabId, getSavedModeId]
@@ -2664,8 +2725,41 @@ export const ConversationTabView = memo(function ConversationTabView({
     [mqEditingItemId, mqUpdateItem]
   )
 
-  const showDraftHeader = !hasPersistedConversation && !hasSentMessage
-  const isWelcomeMode = showDraftHeader
+  const isWelcomeMode = !hasPersistedConversation && !hasSentMessage
+  useAgentFallback(selectedAgent, handleAgentFallback, isWelcomeMode)
+  // The composer's agent list. A draft stays switchable while it connects; from
+  // its first send on, a conversation keeps the agent it was started with.
+  const openDiagnostics = useCallback(
+    () => setComposerDiagnosticsOpen(true),
+    []
+  )
+  //
+  // No error for a conversation its agent is answering in, whatever the
+  // registry says about that agent since.
+  const agentAnswering =
+    !isWelcomeMode &&
+    !connIsForOtherAgent &&
+    (connStatus === "connected" || connStatus === "prompting")
+  const agentPickerError = agentAnswering ? null : composerBlockedMessage
+  const agentPicker = useMemo<ComposerAgentPicker>(
+    () => ({
+      onSelect: handleAgentSelect,
+      locked: !isWelcomeMode,
+      error: agentPickerError,
+      noneEnabled: noAgentEnabled,
+      onOpenAgentsSettings: handleOpenAgentsSettings,
+      onDiagnose: selectedAgentNotInstalled ? openDiagnostics : undefined,
+    }),
+    [
+      handleAgentSelect,
+      isWelcomeMode,
+      agentPickerError,
+      noAgentEnabled,
+      handleOpenAgentsSettings,
+      selectedAgentNotInstalled,
+      openDiagnostics,
+    ]
+  )
 
   const handleComposerInjectConsumed = useCallback(() => {
     handBackRef.current = []
@@ -3421,6 +3515,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       onModeChange={handleModeChange}
       onConfigOptionChange={handleConfigOptionChange}
       agentType={selectedAgent}
+      agentPicker={agentPicker}
       availableCommands={connectionCommands}
       // The previous agent's prediction is no use to the one just picked.
       promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
@@ -3499,7 +3594,14 @@ export const ConversationTabView = memo(function ConversationTabView({
         >
           <div className="flex min-h-full flex-col">
             <div className="flex-1" />
-            <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col gap-6 px-4 py-4">
+            <div
+              // The docked composer's own side padding, so the box keeps its
+              // width when the first message turns this into a conversation.
+              className={cn(
+                "mx-auto flex w-full chat-content-w shrink-0 flex-col gap-6 py-4",
+                CHAT_DOCK_PX
+              )}
+            >
               <WelcomeHero />
               {academicPaperId && (
                 <ResearchShortcuts
@@ -3507,49 +3609,6 @@ export const ConversationTabView = memo(function ConversationTabView({
                   agentType={selectedAgent}
                 />
               )}
-              <div className="flex justify-center">
-                <AgentSelector
-                  // The selector spans the row it is given (it has to measure
-                  // how much room it has), so the centring lives inside it now
-                  // — the `justify-center` above only centres a full-width box.
-                  align="center"
-                  defaultAgentType={selectedAgent}
-                  onSelect={handleAgentSelect}
-                  onFallback={handleAgentFallback}
-                  onAgentsLoaded={(agents) => {
-                    setAgentsLoaded(true)
-                    setUsableAgentCount(
-                      agents.filter((agent) => agent.enabled && agent.available)
-                        .length
-                    )
-                  }}
-                  onOpenAgentsSettings={handleOpenAgentsSettings}
-                  // Drafts remain switchable while connecting; saved
-                  // conversations retain the agent they were created with.
-                  disabled={dbConversationId != null}
-                />
-              </div>
-              {composerBlockedMessage ? (
-                <div className="flex w-full items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                  <button
-                    type="button"
-                    onClick={handleOpenAgentsSettings}
-                    title={composerBlockedMessage}
-                    className="min-w-0 flex-1 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap text-left transition-colors hover:text-destructive/80"
-                  >
-                    {composerBlockedMessage}
-                  </button>
-                  {selectedAgentNotInstalled ? (
-                    <button
-                      type="button"
-                      onClick={() => setComposerDiagnosticsOpen(true)}
-                      className="shrink-0 rounded border border-destructive/40 px-2 py-0.5 font-medium transition-colors hover:bg-destructive/10"
-                    >
-                      {tDiag("button")}
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
               <ChatInput
                 // composerConnStatus (not connStatus): a chat draft mid-reconnect
                 // reads "connecting" until the connection's cwd matches, so the
@@ -3571,6 +3630,7 @@ export const ConversationTabView = memo(function ConversationTabView({
                 onModeChange={handleModeChange}
                 onConfigOptionChange={handleConfigOptionChange}
                 agentType={selectedAgent}
+                agentPicker={agentPicker}
                 availableCommands={connectionCommands}
                 attachmentTabId={tabId}
                 draftStorageKey={draftStorageKey}
@@ -3587,53 +3647,16 @@ export const ConversationTabView = memo(function ConversationTabView({
               />
             </div>
             <div className="flex-1" />
-            <div className="mx-auto w-full chat-content-w shrink-0 px-4 pb-6">
+            <div
+              className={cn(
+                "mx-auto w-full chat-content-w shrink-0 pb-6",
+                CHAT_DOCK_PX
+              )}
+            >
               <WelcomeTip />
             </div>
           </div>
         </ScrollArea>
-      ) : showDraftHeader ? (
-        <div className="flex h-full min-h-0 flex-col">
-          <div className="px-4 pt-3 pb-2">
-            <AgentSelector
-              defaultAgentType={selectedAgent}
-              onSelect={handleAgentSelect}
-              onFallback={handleAgentFallback}
-              onAgentsLoaded={(agents) => {
-                setAgentsLoaded(true)
-                setUsableAgentCount(
-                  agents.filter((agent) => agent.enabled && agent.available)
-                    .length
-                )
-              }}
-              onOpenAgentsSettings={handleOpenAgentsSettings}
-              // Same draft/saved rule as the welcome-mode picker above.
-              disabled={dbConversationId != null}
-            />
-            {composerBlockedMessage ? (
-              <div className="mt-2 flex w-full items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                <button
-                  type="button"
-                  onClick={handleOpenAgentsSettings}
-                  title={composerBlockedMessage}
-                  className="min-w-0 flex-1 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap text-left transition-colors hover:text-destructive/80"
-                >
-                  {composerBlockedMessage}
-                </button>
-                {selectedAgentNotInstalled ? (
-                  <button
-                    type="button"
-                    onClick={() => setComposerDiagnosticsOpen(true)}
-                    className="shrink-0 rounded border border-destructive/40 px-2 py-0.5 font-medium transition-colors hover:bg-destructive/10"
-                  >
-                    {tDiag("button")}
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-          <div className="min-h-0 flex-1">{messageListNode}</div>
-        </div>
       ) : (
         messageListNode
       )}
@@ -3914,19 +3937,12 @@ export function ConversationDetailPanel() {
   }, [activeTabId, closeTab])
 
   // Narrow reactive reads for the ACTIVE conversation only — a background
-  // conversation's streaming token no longer re-renders this panel. `canExport`
-  // keys on the tab's persisted `conversationId`; the session-details
-  // resolution keys on `runtimeConversationId ?? conversationId` (a brand-new
-  // conversation streams under a virtual runtime id whose live stats differ), so
-  // the two are subscribed SEPARATELY — collapsing them to one lookup would
-  // diverge during the virtual→persisted reconciliation window.
+  // conversation's streaming token no longer re-renders this panel. An export
+  // needs the persisted row, but the session behind it is keyed by
+  // `runtimeConversationId ?? conversationId`, as for the session details: a
+  // brand-new conversation keeps its virtual runtime id.
   const activeExportConversationId =
     activeConversationTab?.conversationId ?? null
-  const canExport = useConversationRuntimeStore(
-    (s) =>
-      activeExportConversationId != null &&
-      s.byConversationId.get(activeExportConversationId)?.detail != null
-  )
 
   // Resolve the active conversation's summary + live token usage the same way
   // the tab view renders them — a new conversation streams under a virtual
@@ -3936,6 +3952,12 @@ export function ConversationDetailPanel() {
     activeConversationTab?.runtimeConversationId ??
     activeConversationTab?.conversationId ??
     null
+  const canExport = useConversationRuntimeStore(
+    (s) =>
+      activeExportConversationId != null &&
+      activeRuntimeId != null &&
+      hasExportableTranscript(s.byConversationId.get(activeRuntimeId))
+  )
   // A persistent metadata consumer's previous hook snapshot can outlive a
   // removed session. Select its display values before React keeps that snapshot.
   const activeRuntimeDetails = useConversationRuntimeStore(
@@ -3959,7 +3981,7 @@ export function ConversationDetailPanel() {
     exportMarkdown: handleExportMarkdown,
     exportHtml: handleExportHtml,
     exportImage: handleExportImage,
-  } = useConversationExport(activeConversationTab?.conversationId ?? null)
+  } = useConversationExport(activeExportConversationId, activeRuntimeId)
 
   // Ensure no-tab state is immediately bridged to a real new-conversation tab,
   // unless tabs follow the folder (an empty folder view is intentional).

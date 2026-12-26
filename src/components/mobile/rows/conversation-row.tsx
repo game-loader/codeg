@@ -28,6 +28,7 @@ import type {
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { useInboxStore } from "@/stores/inbox-store"
 
 import { useSharedNow } from "../use-shared-now"
 import { formatRowDuration, formatRowTime } from "./row-time"
@@ -58,6 +59,8 @@ export interface ConversationRowData {
   /** When its latest turn ended: what "mark read" reports as seen. */
   turnEndedAt: number | null
   pinned: boolean
+  /** Marked completed by the person. */
+  completed: boolean
 }
 
 function parseTime(value: string | null | undefined): number | null {
@@ -113,6 +116,7 @@ export function conversationRowOf(
     at,
     turnEndedAt: item?.turn_ended_at ?? conv?.turn_ended_at ?? null,
     pinned: conv?.pinned_at != null,
+    completed: conv?.status === "completed",
   }
 }
 
@@ -187,11 +191,16 @@ function branchWorthNaming(
   return root?.git_branch === branch ? null : branch
 }
 
-function RowTime({ row }: { row: ConversationRowData }) {
+function RowTime({
+  row,
+  state,
+}: {
+  row: ConversationRowData
+  state: RowState
+}) {
   const locale = useLocale()
   // The one shared clock: no timer of its own per row.
   const now = useSharedNow()
-  const { state } = row
   if (state.kind === "running") {
     if (state.since == null) return null
     return (
@@ -270,7 +279,8 @@ function sameRow(a: ConversationRowData, b: ConversationRowData): boolean {
       a.unread === b.unread &&
       a.at === b.at &&
       a.turnEndedAt === b.turnEndedAt &&
-      a.pinned === b.pinned)
+      a.pinned === b.pinned &&
+      a.completed === b.completed)
   )
 }
 
@@ -300,6 +310,12 @@ function MobileConversationRowImpl({
   selected = false,
 }: MobileConversationRowProps) {
   const t = useTranslations("Mobile")
+  // What ran when the connection was last up may have ended since: until the
+  // computer says so again, the row neither spins nor counts — it shows when
+  // it was last used.
+  const live = useInboxStore((s) => s.live)
+  const state: RowState =
+    row.state.kind === "running" && !live ? { kind: "idle" } : row.state
   const folder = useAppWorkspaceStore((s) =>
     s.allFolders.find((f) => f.id === row.folderId)
   )
@@ -312,7 +328,7 @@ function MobileConversationRowImpl({
     formatConversationTitle(row.title) || t("conversations.untitled")
   const branch = branchWorthNaming(row.branch, folder, allFolders)
   const showDot =
-    row.unread && row.state.kind !== "needs" && row.state.kind !== "running"
+    row.unread && state.kind !== "needs" && state.kind !== "running"
 
   let where
   if (row.isChat) {
@@ -387,7 +403,7 @@ function MobileConversationRowImpl({
           )}
         >
           <AgentIcon agentType={row.agentType} className="size-5" />
-          <StateBadge state={row.state} />
+          <StateBadge state={state} />
         </span>
         {/* The two lines' letters level with the avatar: the title's tops
             on its top edge, the second line's baseline on its bottom. Each
@@ -404,11 +420,11 @@ function MobileConversationRowImpl({
             >
               {title}
             </span>
-            <RowTime row={row} />
+            <RowTime row={row} state={state} />
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-[0.78125rem] leading-4">
             <span className="min-w-0 flex-1">{where}</span>
-            <StatePill state={row.state} />
+            <StatePill state={state} />
             {showDot ? (
               <span className="flex shrink-0 items-center">
                 <span aria-hidden className="size-2 rounded-full bg-primary" />

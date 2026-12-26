@@ -8,14 +8,17 @@
 //! asks its user otherwise (a later open finding the computer's relay
 //! identity asks once per identity: `HostRecord::relay_fill_tried`).
 
+use std::time::Duration;
+
 use codeg_mobile_core::direct;
 use codeg_mobile_core::hosts::{DirectRoute, HostRecord, RelayRoute, RouteKind, RoutePlan};
-use codeg_mobile_core::proxy::{Target, Upstream};
+use codeg_mobile_core::proxy::{NativeEvent, Target, Upstream};
 use codeg_mobile_core::relay::RelayConnection;
 use codeg_mobile_core::secrets::{direct_token_key, relay_credentials_key};
 use codeg_relay_client::DeviceKey;
 
 use crate::commands::CommandError;
+use crate::local_network;
 use crate::state::MobileState;
 
 /// How a computer was reached.
@@ -30,19 +33,20 @@ pub(crate) struct Reached {
 
 /// Reaches the computer by its plan: with both routes, directly if the
 /// computer takes the connection at once, else through the relay.
-/// `check_contract`: an open, which makes sure the computer's page speaks
-/// this app's contract.
+/// `opening`: the user opens it, so the phone may ask for the local network,
+/// and the computer's page has to speak this app's contract.
 pub(crate) async fn reach(
     state: &MobileState,
     record: &HostRecord,
-    check_contract: bool,
+    opening: bool,
 ) -> Result<Reached, CommandError> {
+    local_network::prepare(state.app(), &planned_urls(state, record), opening).await;
     match record.route_plan() {
         RoutePlan::Only(RouteKind::Direct) => reach_direct(state, record, false).await,
-        RoutePlan::Only(RouteKind::Relay) => reach_relay(state, record, check_contract).await,
+        RoutePlan::Only(RouteKind::Relay) => reach_relay(state, record, opening).await,
         RoutePlan::DirectThenRelay => match reach_direct(state, record, true).await {
             Ok(reached) => Ok(reached),
-            Err(direct_err) => match reach_relay(state, record, check_contract).await {
+            Err(direct_err) => match reach_relay(state, record, opening).await {
                 Ok(reached) => Ok(reached),
                 // Away from home the LAN is out of reach as a matter of
                 // course: then what the relay said is the news.
@@ -59,6 +63,85 @@ pub(crate) async fn reach(
             "the computer has no way to reach it",
         )),
     }
+}
+
+/// How long the tunnel in use may take to answer before a new one is made
+/// beside it: more than a slow relay's round trip.
+const TUNNEL_PATIENCE: Duration = Duration::from_millis(800);
+
+/// Checks the way the computer on screen is reached by, and finds another
+/// when it does not work: a new tunnel, or the other route (the phone left
+/// the computer's network, or its relay is out of reach). Its page hears of
+/// it. Nothing changes when none works: the page asks again.
+pub(crate) async fn reroute(state: &MobileState, id: &str) {
+    match another_way(state, id).await {
+        Ok(true) => state.proxy().notify(NativeEvent::TunnelReady {
+            host_id: id.to_string(),
+        }),
+        Ok(false) => {}
+        Err(err) => log::warn!("could not reach {id} again ({}): {}", err.code, err.detail),
+    }
+    // Left meanwhile: only the computer on screen keeps its tunnel.
+    if !state.is_active(id) {
+        if let Ok(record) = state.host(id) {
+            if let (Some(_), Ok(connection)) = (&record.relay, state.relay_connection(&record)) {
+                connection.close();
+            }
+        }
+    }
+}
+
+/// `true` when the computer is reached another way than before.
+async fn another_way(state: &MobileState, id: &str) -> Result<bool, CommandError> {
+    let record = state.host(id)?;
+    let both = record.route_plan() == RoutePlan::DirectThenRelay;
+    let reached = match state.default_route(&record)? {
+        RouteKind::Relay => {
+            let connection = state.relay_connection(&record)?;
+            if let Some(tunnel) = connection.current() {
+                tunnel.set_presence(true);
+            }
+            match connection.verified(TUNNEL_PATIENCE).await {
+                Ok((_, new)) => return Ok(new),
+                Err(_) if both => reach_direct(state, &record, true).await?,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        RouteKind::Direct if both => {
+            if reach_direct(state, &record, true).await.is_ok() {
+                return Ok(false);
+            }
+            reach_relay(state, &record, false).await?
+        }
+        // The page's own requests try the only address there is.
+        RouteKind::Direct => return Ok(false),
+    };
+    log::info!("{id}: now reached by {}", reached.kind.as_str());
+    state.note_route(id, reached.kind);
+    state.serve_target(&record, reached.target).await?;
+    Ok(true)
+}
+
+/// The addresses the computer's plan may connect to.
+fn planned_urls(state: &MobileState, record: &HostRecord) -> Vec<String> {
+    let plan = record.route_plan();
+    let mut urls = Vec::new();
+    if matches!(
+        plan,
+        RoutePlan::Only(RouteKind::Direct) | RoutePlan::DirectThenRelay
+    ) {
+        urls.extend(record.direct.as_ref().map(|d| d.base_url.clone()));
+    }
+    if matches!(
+        plan,
+        RoutePlan::Only(RouteKind::Relay) | RoutePlan::DirectThenRelay
+    ) {
+        // Without its credentials, reaching it says so.
+        if let Ok(connection) = state.relay_connection(record) {
+            urls.extend(connection.credentials().relays.into_iter().map(|r| r.url));
+        }
+    }
+    urls
 }
 
 async fn reach_direct(
@@ -204,6 +287,7 @@ async fn fill_relay(state: &MobileState, id: &str) -> Result<(), CommandError> {
     let grant =
         codeg_mobile_core::routes::relay_route(state.api(), &base, &token, &key.public_b64u())
             .await?;
+    local_network::prepare_link(state.app(), &grant.link).await;
     let pairing =
         codeg_relay_client::begin_pairing(&grant.link, state.pair_options(Some(key))).await?;
     let (credentials, tunnel) = pairing.wait_approval().await?;
@@ -294,6 +378,7 @@ async fn fill_direct(state: &MobileState, id: &str) -> Result<(), CommandError> 
     }
     let tunnel = state.relay_connection(&record)?.tunnel().await?;
     let grant = codeg_mobile_core::routes::direct_route(&tunnel).await?;
+    local_network::prepare(state.app(), &grant.urls, true).await;
     // The address it answers at now; the computer's first one when the
     // phone is not on its network at the moment.
     let base = match direct::reachable_address(state.api(), &grant.urls).await {

@@ -94,6 +94,7 @@
   "error.someComputer": "der Computer",
   "error.localNetwork.title": "Codeg kann dein lokales Netzwerk nicht erreichen",
   "error.localNetwork.body": "Erlaube es unter Einstellungen › Codeg › Lokales Netzwerk und versuche es dann erneut. Wenn iOS gerade gefragt hat und du es erlaubt hast, versuche es einfach erneut.",
+  "error.localNetwork.bodyAndroid": "Erlaube „Geräte in der Nähe“ in den App-Berechtigungen von Codeg in den Einstellungen und versuche es dann erneut.",
   "error.noToken.title": "Die vorherige App hat kein Zugriffstoken für {name} gespeichert",
   "error.noToken.body": "Füge den Computer mit seiner Adresse und seinem Zugriffstoken erneut hinzu.",
   "error.alreadyAdded.title": "Bereits hinzugefügt",
@@ -167,5 +168,5 @@
   "error.srnHostNotFound.title": "{name} ist nicht in deinem SpaceRing-Konto",
   "error.srnHostNotFound.body": "Er hat sich vielleicht von SpaceRing abgemeldet. Aktualisiere die Liste oder melde ihn in den Relay-Einstellungen von Codeg auf dem Computer erneut an.",
   "opening.connecting": "Verbinde mit {name}…",
-  "opening.list": "Alle Computer"
+  "opening.downloading": "Oberfläche wird geladen…"
 }

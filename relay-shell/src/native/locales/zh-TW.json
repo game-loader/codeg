@@ -94,6 +94,7 @@
   "error.someComputer": "這台電腦",
   "error.localNetwork.title": "Codeg 無法存取區域網路",
   "error.localNetwork.body": "請在「設定 › Codeg › 區域網路」中允許，然後再試一次。如果剛才 iOS 詢問時你已允許，直接再試一次即可。",
+  "error.localNetwork.bodyAndroid": "請在系統設定中 Codeg 的應用程式權限裡允許「鄰近裝置」，然後再試一次。",
   "error.noToken.title": "舊版 App 沒有儲存 {name} 的存取權杖",
   "error.noToken.body": "請用位址和存取權杖重新新增這台電腦。",
   "error.alreadyAdded.title": "已經新增了",
@@ -167,5 +168,5 @@
   "error.srnHostNotFound.title": "{name} 不在你的 SpaceRing 帳號中",
   "error.srnHostNotFound.body": "它可能已登出 SpaceRing。請重新整理清單，或在電腦上 Codeg 的中繼設定裡重新登入。",
   "opening.connecting": "正在連線至 {name}…",
-  "opening.list": "電腦列表"
+  "opening.downloading": "正在下載介面…"
 }

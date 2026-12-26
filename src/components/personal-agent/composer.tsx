@@ -31,21 +31,36 @@
  * on a switch to another assistant), put back when the box opens again, and
  * dropped once it is sent. Pictures and pasted files are not kept — their
  * bytes live in this box only.
+ *
+ * It can be dictated to (the microphone, left of send): the box is open
+ * meanwhile, the recording's bar in the place of its buttons but send. Sent
+ * while dictating, the message goes once its text is in, and the box is
+ * locked until then; a text that comes with the box gone goes to the draft.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { useTranslations } from "next-intl"
 import type { JSONContent } from "@tiptap/core"
 import { ArrowUp } from "lucide-react"
 import { toast } from "sonner"
 
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
+import { addToDraft } from "@/components/chat/composer/add-to-draft"
 import { ComposerAddMenu } from "@/components/chat/composer/composer-add-menu"
 import {
+  COMPOSER_BLOCK_INSET,
   COMPOSER_CELL_GAP,
   COMPOSER_FRAME_PAD,
   COMPOSER_PILL_ROUND,
-  COMPOSER_PLUS_FILL,
+  COMPOSER_HOVER_PILL,
+  COMPOSER_TEXT_INSET,
   COMPOSER_TEXT_LINE,
   COMPOSER_TEXT_OPEN,
   ComposerFrame,
@@ -66,9 +81,15 @@ import type { InputAttachment } from "@/components/chat/message-input-attachment
 import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-chrome-focus"
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { useReferenceSearch } from "@/components/chat/composer/use-reference-search"
+import { VoiceBar, VoiceButton } from "@/components/chat/composer/voice"
 import { ServerFileBrowserDialog } from "@/components/shared/server-file-browser-dialog"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { useWebLinkDown } from "@/hooks/use-web-link"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
-import { useBotId } from "@/contexts/personal-agent-context"
+import {
+  useBotId,
+  usePersonalAgentSwitch,
+} from "@/contexts/personal-agent-context"
 import { useAssistantWorkspace } from "@/components/personal-agent/use-assistant-workspace"
 import {
   usePersonalAgentStorageKey,
@@ -79,6 +100,8 @@ import {
   useOptionalBackendClient,
 } from "@/contexts/backend-client-context"
 import type { BackendClient } from "@/lib/backend/types"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
+import { usePersonalAgentRoster } from "@/stores/personal-agent-roster-store"
 import { extractAppCommandError } from "@/lib/app-error"
 import {
   buildPersonalAgentDraftStorageKey,
@@ -94,6 +117,9 @@ import type {
   PromptInputBlock,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { isUnderWay } from "@/lib/voice/session"
+import { useVoiceShortcut } from "@/lib/voice/shortcut"
+import { useComposerVoice } from "@/lib/voice/use-composer-voice"
 
 import { AnswerBar, type AnsweringQuestion } from "./answer-bar"
 import { useMatterError } from "./matter-text"
@@ -110,8 +136,8 @@ const ASSUMED_PROMPT_CAPABILITIES: PromptCapabilitiesInfo = {
 const DRAFT_SAVE_MS = 300
 
 /** Where the parts sit: one row, or the text over the buttons. */
-const COLUMNS = "auto minmax(0,1fr) auto"
-const SHAPE_LINE = { areas: '"plus editor send"', columns: COLUMNS }
+const COLUMNS = "auto minmax(0,1fr) auto auto"
+const SHAPE_LINE = { areas: '"plus editor mic send"', columns: COLUMNS }
 
 interface ComposerProps {
   agent: PersonalAgentInfo
@@ -174,6 +200,14 @@ function useComposerDraftState() {
   return state
 }
 
+/** What a send takes from the moment it was asked for. */
+interface SendAs {
+  answer: AnsweringQuestion | null
+  quote: number | null
+  /** Back to the line once it went. */
+  refocus: boolean
+}
+
 /** Whether `kept` is what `sent` held (by each attachment's own id): the
  *  pictures that went, not ones attached since. */
 function sameAttachments(
@@ -215,6 +249,11 @@ export function PersonalAgentComposer({
   // A send from an earlier box for this assistant is still out.
   const [awaiting, setAwaiting] = useState(() => outgoing.has(draftKey))
   const busy = sending || awaiting
+  // Nothing can be sent while the link to the server is down; the draft can
+  // still be written.
+  const linkDown = useWebLinkDown()
+  const readOnly = status.engine !== "here"
+  const blocked = readOnly || busy || linkDown
 
   const { groupLabels, uiLabels, primaryAssistantName } =
     useComposerMentionLabels()
@@ -238,11 +277,40 @@ export function PersonalAgentComposer({
     primaryAssistantName,
     folders: mentionFolders,
   })
+
+  const tVoice = useTranslations("Voice")
+  const phone = useMobileUi()
+  // Kept behind another screen (the phone's tabs), or another assistant
+  // picked and still being read.
+  const hostHidden = useOverlayHostHidden()
+  const { switching } = usePersonalAgentSwitch()
+  const voice = useComposerVoice({
+    editorRef,
+    // One box, and one draft, per assistant.
+    ownerKey: draftKey,
+    saveToDraft: (dictated) => {
+      const { entries } = usePersonalAgentRoster.getState()
+      // Deleted meanwhile: nobody would see the draft again.
+      if (entries && !entries.some((e) => e.id === agent.id)) return false
+      addToDraft(draftKey, dictated)
+      return true
+    },
+    hints: [agentName],
+    active: !hostHidden && !switching,
+    disabled: readOnly || busy,
+  })
+  useVoiceShortcut(voice, containerRef)
+  const voiceUp = voice.phase !== "idle"
+  const dictating = isUnderWay(voice.phase)
+  // While it sends, and from the press on while the send waits for a
+  // dictated text: what goes is what the owner saw.
+  const locked = busy || voice.sendPending
+
   const attach = useComposerAttachments({
     editorRef,
     containerRef,
-    // Nothing added while it sends: the box is locked until it returns.
-    disabled: status.engine !== "here" || busy,
+    // Nothing added while it is locked.
+    disabled: readOnly || locked,
     promptCapabilities: ASSUMED_PROMPT_CAPABILITIES,
     defaultPath: agent.workdir,
     logLabel: "PersonalAgentComposer",
@@ -287,7 +355,6 @@ export function PersonalAgentComposer({
     return blocks
   }, [attach.embeddedPayloadsRef])
 
-  const readOnly = status.engine !== "here"
   const botId = useBotId()
   const turn = status.turn
   const empty =
@@ -295,13 +362,15 @@ export function PersonalAgentComposer({
     attach.attachments.length === 0 &&
     // eslint-disable-next-line react-hooks/refs -- the pasted files' bytes sit in a ref the editor writes; every edit re-renders, so this reads it fresh
     embeddedBlocks().length === 0
-  const canSend = !readOnly && !busy && !empty
+  // Dictating, the text is still to come.
+  const canSend = !blocked && !voice.sendPending && (dictating || !empty)
   const hasImages = attach.imageAttachments.length > 0
   // The editor mounts after the first render (`onReady`).
   const [editorReady, setEditorReady] = useState(false)
   // The focus and the text leave it one line, as the conversation's box: only
   // what one line has no room for opens it.
-  const openAnyway = quoting != null || answering != null || hasImages
+  const openAnyway =
+    quoting != null || answering != null || hasImages || voiceUp
   // The text needs a second line on the one line (until it fits on one again
   // or is gone).
   const wrapped = useTextWrapped(editorRef, editorReady, openAnyway)
@@ -313,9 +382,9 @@ export function PersonalAgentComposer({
       composerOpenShape(
         COLUMNS,
         [quoteRow && "quote", hasImages && "media", "editor"],
-        "plus . send"
+        voiceUp ? "voice voice voice send" : "plus . mic send"
       ),
-    [quoteRow, hasImages]
+    [quoteRow, hasImages, voiceUp]
   )
 
   // The box is one assistant's (the page keys it by them): a send that
@@ -424,11 +493,11 @@ export function PersonalAgentComposer({
   // the page reads whether this assistant's box is sending.
   const bot = agent.id
   useEffect(() => {
-    if (!busy) return
+    if (!locked) return
     const ui = uiStore.getState()
     ui.setComposerSending(bot, true)
     return () => ui.setComposerSending(bot, false)
-  }, [bot, busy, uiStore])
+  }, [bot, locked, uiStore])
   // The quote as the page has it now: one picked while a send is out is not
   // to be undone by that send's failure.
   const quotingNow = useRef(quoting)
@@ -438,38 +507,46 @@ export function PersonalAgentComposer({
   // Back to the line once it is unlocked, when it had the focus.
   const refocus = useRef(false)
   useEffect(() => {
-    if (sending || !refocus.current) return
+    if (locked || !refocus.current) return
     refocus.current = false
     editorRef.current?.focus()
-  }, [sending])
+  }, [locked])
 
-  const send = async () => {
-    if (!canSend || !editorRef.current) return
+  const submit = async (as: SendAs) => {
+    const editor = editorRef.current
+    if (blocked || !editor) return
+    // Read off the editor: a text dictated just now may not be drawn yet.
+    const body = editor.getText()
+    const files = embeddedBlocks()
+    if (
+      body.trim().length === 0 &&
+      attach.attachments.length === 0 &&
+      files.length === 0
+    )
+      return
     if (attach.hasUploadingImage || attach.intakePending) {
       toast.message(t("waitForUpload"))
       return
     }
-    const body = editorRef.current.getText()
     // The stored draft is what goes: should the box be gone when it lands,
     // that is what the send drops; a box opened again meanwhile restores it,
     // locked until then.
     writeDraft()
     const sentDraft = JSON.stringify(loadMessageInputDraftV2(draftKey))
-    const blocks = [...embeddedBlocks(), ...attach.imagePromptBlocks()]
+    const blocks = [...files, ...attach.imagePromptBlocks()]
     // What it went with: the box is locked meanwhile, so what is kept for
     // it when it goes is this.
     const sentAttachments = attach.attachments
-    // What this send settles, taken now — not read again from the page
-    // when it returns.
-    const sentAnswer = answering
-    const sentQuote = answering ? null : quoting
+    // What this send settles, taken when it was asked for — not read again
+    // from the page when it returns.
+    const sentAnswer = as.answer
+    const sentQuote = as.quote
     const requestId = ++lastRequest
     const ui = uiStore.getState()
     if (sentAnswer) {
       ui.setAnswerSending(bot, { itemId: sentAnswer.itemId, requestId })
     }
-    refocus.current =
-      containerRef.current?.contains(document.activeElement) ?? false
+    refocus.current = as.refocus
     setSending(true)
     outgoing.set(draftKey, new Set())
     lastSendWent.delete(draftKey)
@@ -538,6 +615,33 @@ export function PersonalAgentComposer({
       outgoing.delete(draftKey)
       waiting?.forEach((settle) => settle())
     }
+  }
+
+  // A send that waited for a dictated text is the box's as it is by then.
+  const latest = useRef({ blocked, submit })
+  useLayoutEffect(() => {
+    latest.current = { blocked, submit }
+  })
+  const send = () => {
+    if (blocked) return
+    const focused = document.activeElement
+    // Dictated to on a phone, the keyboard is likely down, and stays so.
+    const line =
+      dictating && phone
+        ? editorRef.current?.getEditor()?.view.dom
+        : containerRef.current
+    const as: SendAs = {
+      answer: answering,
+      quote: answering ? null : quoting,
+      refocus: line?.contains(focused) ?? false,
+    }
+    const waits = voice.interceptSend(() => {
+      if (latest.current.blocked) toast.warning(tVoice("toasts.notSent"))
+      else void latest.current.submit(as)
+    })
+    // The editor lets go of the focus while it is locked.
+    if (waits) refocus.current = as.refocus
+    else void submit(as)
   }
 
   // Quoting focuses the line, ready to type the reply; answering too.
@@ -618,15 +722,17 @@ export function PersonalAgentComposer({
 
   const placeholder = readOnly
     ? t("readOnly")
-    : turn
-      ? t("placeholderBusy", { name: agentName })
-      : t("placeholder", { name: agentName })
+    : linkDown
+      ? tInput("writeWhileOffline")
+      : turn
+        ? t("placeholderBusy", { name: agentName })
+        : t("placeholder", { name: agentName })
 
   const buttonBase =
     "inline-flex size-8 shrink-0 items-center justify-center rounded-4xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed"
 
   return (
-    <div className="shrink-0 pt-1 pb-4">
+    <div data-bottom-dock="" className="shrink-0 pt-1 pb-4">
       <div className="mx-auto w-full chat-content-w px-4">
         <div
           ref={containerRef}
@@ -652,22 +758,25 @@ export function PersonalAgentComposer({
             expanded={shapeOpen}
             className={COMPOSER_FRAME_PAD}
           >
-            <div className="flex" style={{ gridArea: "plus" }}>
-              <ComposerAddMenu
-                attachOnly
-                disabled={readOnly || busy}
-                attachments={attach}
-                // `border-0`: the button's transparent border would clip
-                // the fill a pixel short of the send button's on each side.
-                triggerClassName={cn(
-                  "size-8 rounded-4xl border-0 text-foreground hover:text-foreground [&_svg]:size-4",
-                  COMPOSER_PLUS_FILL
-                )}
-              />
-            </div>
+            {voiceUp ? null : (
+              <div className="flex" style={{ gridArea: "plus" }}>
+                <ComposerAddMenu
+                  attachOnly
+                  disabled={readOnly || locked}
+                  attachments={attach}
+                  // The glyph at the send button's arrow's size: the two are
+                  // drawn on the same 16px, 14px-wide grid.
+                  triggerClassName={cn(
+                    "size-8 [&_svg]:size-4",
+                    COMPOSER_HOVER_PILL
+                  )}
+                />
+              </div>
+            )}
             {answering ? (
               <div style={{ gridArea: "quote" }}>
                 <AnswerBar
+                  className={COMPOSER_BLOCK_INSET}
                   question={answering}
                   onDismiss={() => {
                     onClearAnswer?.()
@@ -678,6 +787,7 @@ export function PersonalAgentComposer({
             ) : quoting != null ? (
               <div style={{ gridArea: "quote" }}>
                 <QuoteBar
+                  className={COMPOSER_BLOCK_INSET}
                   targetId={quoting}
                   onDismiss={() => {
                     onClearQuote()
@@ -689,13 +799,16 @@ export function PersonalAgentComposer({
             ) : null}
             {hasImages ? (
               <div
-                className="flex gap-2 overflow-x-auto"
+                className={cn(
+                  "flex gap-2 overflow-x-auto",
+                  COMPOSER_BLOCK_INSET
+                )}
                 style={{ gridArea: "media" }}
               >
                 <ComposerImageThumbnails
                   attachments={attach.imageAttachments}
                   onRemove={attach.removeAttachment}
-                  disabled={busy}
+                  disabled={locked}
                 />
               </div>
             ) : null}
@@ -708,7 +821,7 @@ export function PersonalAgentComposer({
                 defaultText=""
                 placeholder={placeholder}
                 ariaLabel={t("ariaLabel")}
-                disabled={readOnly || busy}
+                disabled={readOnly || locked}
                 referenceSearch={referenceSearch}
                 mentionUiLabels={uiLabels}
                 tabLabels={groupLabels}
@@ -720,7 +833,9 @@ export function PersonalAgentComposer({
                   noteDraft()
                 }}
                 onReady={() => setEditorReady(true)}
-                onSubmit={() => void send()}
+                onSubmit={send}
+                // A phone has no pointer coming near the microphone first.
+                onFocus={phone ? voice.prewarm : undefined}
                 onPasteFiles={attach.handlePasteFiles}
                 onDropFiles={attach.handleEditorDrop}
                 // The text's line: `.codeg-composer-pill` in globals.css; its
@@ -731,8 +846,25 @@ export function PersonalAgentComposer({
                 )}
               />
             </div>
+            {voiceUp ? (
+              <div className="min-w-0" style={{ gridArea: "voice" }}>
+                <VoiceBar voice={voice} textInset={COMPOSER_TEXT_INSET} />
+              </div>
+            ) : voice.visible ? (
+              <div
+                className={cn("flex", COMPOSER_CELL_GAP)}
+                style={{ gridArea: "mic" }}
+              >
+                <VoiceButton voice={voice} />
+              </div>
+            ) : null}
             <div
-              className={cn("flex", COMPOSER_CELL_GAP)}
+              className={cn(
+                "flex",
+                COMPOSER_CELL_GAP,
+                // Beside the bar's buttons, under its live text.
+                voiceUp && "self-end"
+              )}
               style={{ gridArea: "send" }}
             >
               <button
@@ -744,7 +876,11 @@ export function PersonalAgentComposer({
                     : "bg-primary/12 text-primary dark:bg-primary/20"
                 )}
                 disabled={!canSend}
-                onClick={() => void send()}
+                // The caret stays in the text, as with the bar's buttons.
+                onMouseDown={
+                  dictating ? (event) => event.preventDefault() : undefined
+                }
+                onClick={send}
                 title={turn ? t("queue") : t("send")}
                 aria-label={turn ? t("queue") : t("send")}
               >

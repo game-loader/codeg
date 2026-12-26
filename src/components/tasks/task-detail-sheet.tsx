@@ -86,6 +86,7 @@ import {
   TaskMessageComposer,
   type TaskMessageComposerHandle,
 } from "./task-message-composer"
+import { useDictationSend } from "./use-dictation-send"
 import { TaskTranscriptDialog } from "./task-transcript-dialog"
 import { canGuideTask, TaskGuideBox } from "./task-guide-box"
 import { hasGuideDraft } from "./task-guide-drafts"
@@ -255,6 +256,7 @@ export function TaskDetailSheet({
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerText, setComposerText] = useState("")
   const composerRef = useRef<TaskMessageComposerHandle>(null)
+  const dictation = useDictationSend()
   // Mirrors the composer's attached-file count so an image-only follow-up (or
   // restart note) still enables the send — the text alone would read as empty.
   const [composerAttachments, setComposerAttachments] = useState(0)
@@ -1254,6 +1256,7 @@ export function TaskDetailSheet({
                         ref={composerRef}
                         agentType={composerTarget.agentType}
                         folderPath={composerTarget.folderPath}
+                        voiceOwner={open ? `task-detail:${task.id}` : null}
                         defaultText={composerText}
                         placeholder={composerPlaceholder}
                         ariaLabel={
@@ -1264,6 +1267,7 @@ export function TaskDetailSheet({
                         newlineShortcut={shortcuts.newline_in_message}
                         onChange={setComposerText}
                         onAttachmentsChange={setComposerAttachments}
+                        onDictation={dictation.onDictation}
                         onSubmit={() => {
                           // Mirrors the send button exactly — including the
                           // waiver once the guard's warning is on screen and
@@ -1347,6 +1351,7 @@ export function TaskDetailSheet({
                           disabled={
                             busy ||
                             (isReview &&
+                              !dictation.dictating &&
                               !canSubmitFollowUp(
                                 intent,
                                 composerText,
@@ -1358,9 +1363,12 @@ export function TaskDetailSheet({
                           // `allowDuplicateSource`, and a MouseEvent is truthy
                           // — every restart would waive the guard.
                           onClick={() =>
-                            void (isReview
-                              ? submitFollowUp()
-                              : submitRestart(restartDuplicate != null))
+                            dictation.send(
+                              () =>
+                                void (isReview
+                                  ? submitFollowUp()
+                                  : submitRestart(restartDuplicate != null))
+                            )
                           }
                         >
                           {!isReview && restartDuplicate
@@ -1377,6 +1385,7 @@ export function TaskDetailSheet({
                   {guideOpen ? (
                     <TaskGuideBox
                       task={task}
+                      open={open}
                       agentType={convAgentType}
                       autoFocus
                       onSent={() => setGuideOpen(false)}

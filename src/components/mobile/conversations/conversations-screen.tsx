@@ -12,7 +12,6 @@ import {
   ChevronsUp,
   CircleCheckBig,
   ListFilter,
-  Loader2,
   Pin,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -20,6 +19,7 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useConversationTagsStore } from "@/stores/conversation-tags-store"
@@ -98,12 +98,31 @@ function SectionHeading({
   )
 }
 
+const SKELETON_TITLES = ["w-3/5", "w-2/5", "w-1/2", "w-3/4", "w-2/5", "w-3/5"]
+
+/** Rows to come, where the rows will be (`MobileConversationRow`). */
+function RowsSkeleton() {
+  return (
+    <div aria-hidden className="pt-10">
+      {SKELETON_TITLES.map((width, i) => (
+        <div key={i} className="flex items-center gap-3 px-4 py-2.5">
+          <Skeleton className="size-9 shrink-0 rounded-lg" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <Skeleton className={cn("h-3.5", width)} />
+            <Skeleton className="h-3 w-1/4" />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /**
  * The first tab: the pinned conversations, then what waits on you, what
  * runs and the turns that ended unseen (the inbox summary's live groups),
  * then every other conversation in reach, most recent first, by day. The
- * filter narrows it to the chats or one project and to tags. A row opens
- * its conversation; a long
+ * filter narrows it to the chats or one project and to tags, and lists the
+ * completed ones, left out otherwise. A row opens its conversation; a long
  * press, its menu. Nothing is approved from here: the request cards stay
  * the conversation's own.
  */
@@ -170,8 +189,9 @@ export function ConversationsScreen() {
       }),
     [summary, conversations, allFolders, openFolderIds, filter]
   )
-  // The filter sheet's counts: every conversation a scope holds — worked
-  // out while the sheet is open.
+  // The filter sheet's counts: every conversation a scope would list —
+  // worked out while the sheet is open.
+  const { showCompleted } = filter
   const counts = useMemo(
     () =>
       filterOpen
@@ -181,12 +201,19 @@ export function ConversationsScreen() {
               conversations,
               allFolders,
               openFolderIds,
-              filter: EMPTY_CONVERSATIONS_FILTER,
+              filter: { ...EMPTY_CONVERSATIONS_FILTER, showCompleted },
             }),
             allFolders
           )
         : null,
-    [filterOpen, summary, conversations, allFolders, openFolderIds]
+    [
+      filterOpen,
+      summary,
+      conversations,
+      allFolders,
+      openFolderIds,
+      showCompleted,
+    ]
   )
   const countOf = useCallback(
     (scope: ConversationsScope) => {
@@ -291,11 +318,7 @@ export function ConversationsScreen() {
   } else if (summary === null || (!anything && !conversationsHydrated)) {
     // Nothing to show until both have come: "no conversations" before the
     // list has is only a flash of something untrue.
-    body = (
-      <div className="flex justify-center py-16 text-muted-foreground">
-        <Loader2 className="size-5 animate-spin" aria-hidden />
-      </div>
-    )
+    body = <RowsSkeleton />
   } else {
     body = (
       <>
@@ -391,7 +414,8 @@ export function ConversationsScreen() {
           <div className="flex flex-col items-center gap-2 px-10 py-16 text-center text-sm text-muted-foreground">
             <CircleCheckBig className="size-8 opacity-40" aria-hidden />
             <p>
-              {filtered
+              {/* Not "none yet" when there are some, only completed. */}
+              {filtered || sections.hiddenCompleted > 0
                 ? t("conversations.emptyFiltered")
                 : t("conversations.empty")}
             </p>

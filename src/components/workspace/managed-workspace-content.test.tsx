@@ -78,7 +78,7 @@ const bindings = {
   }),
   useWorkspaceActions: () => ({ setActivePane: vi.fn() }),
   useWorkbenchRoute: () => ({ isConversations: true }),
-  useHasWorkbenchRouteStrip: () => false,
+  WorkbenchOverlay: () => null,
   useSidebarContext: () => ({ isOpen: false }),
   useAuxPanelContext: () => ({ isOpen: false }),
   usePlatform: () => ({ isMac: false, isWindows: false, isLinux: false }),

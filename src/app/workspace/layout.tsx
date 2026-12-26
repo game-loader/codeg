@@ -26,11 +26,9 @@ import { useSidebarContext } from "@/contexts/sidebar-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useBackendStoreSelection } from "@/contexts/backend-stores-selection-context"
 import {
-  WorkbenchRoutePage,
-  WorkbenchRouteChromeActions,
-  WorkbenchRouteStrip,
-  useHasWorkbenchRouteStrip,
-} from "@/components/workbench/workbench-content"
+  NarrowWorkbenchOverlay,
+  WorkbenchOverlay,
+} from "@/components/workbench/workbench-overlay"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import {
@@ -313,7 +311,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
     [applyLayout, mode]
   )
 
-  const { isConversations, routeId } = useWorkbenchRoute()
+  const { isConversations } = useWorkbenchRoute()
   const { isOpen: sidebarOpen } = useSidebarContext()
   const { isOpen: auxOpen } = useAuxPanelContext()
   const { isMac, isWindows, isLinux } = usePlatform()
@@ -382,6 +380,9 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                 `KeptMountedSurface` carries this flag. */}
             <OverlayHostHiddenProvider hidden={filesMaximized}>
               <section
+                // The column its strip's maximize/restore button shows over
+                // (`ws-column-hover-reveal`, globals.css).
+                data-ws-column=""
                 className={cn(
                   "flex h-full min-h-0 flex-col overflow-hidden",
                   // Over the whole area — the same overlay for conversation
@@ -517,6 +518,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                 placeholder's CSS visibility. */}
             <OverlayHostHiddenProvider hidden={conversationFillsArea}>
               <section
+                data-ws-column=""
                 className={cn(
                   "flex h-full min-h-0 flex-col overflow-hidden",
                   filesMaximized &&
@@ -572,37 +574,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
           </ResizablePanel>
         </ResizablePanelGroup>
       </KeptMountedSurface>
-      {!isConversations ? (
-        // The canvas, as around the conversation it covers (transparent under
-        // a workspace background image — the conversation beneath is
-        // `invisible`, so nothing else paints through): the window-chrome
-        // strip on it, the page one island below.
-        <div className="absolute inset-0 z-40 flex flex-col bg-canvas ws-transparent-bg">
-          {/* Window-chrome strip: reserves the fixed corner overlays' h-10
-              band, hosts the active route's title on the left, and keeps the
-              empty middle as a window-drag region. Its left reserve slides
-              with the sidebar like the tab strips' do. */}
-          <div className="flex h-10 shrink-0 items-stretch">
-            <ChromeReserve width={leftCornerWidth} />
-            <WorkbenchRouteStrip />
-            <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
-            {managed && routeId === "personalAgent" && (
-              <div className="flex shrink-0 items-center gap-1 px-2">
-                <WorkbenchRouteChromeActions
-                  buttonClassName="size-7"
-                  iconClassName="size-4"
-                />
-              </div>
-            )}
-          </div>
-          <div
-            className="island-bg relative min-h-0 flex-1 overflow-hidden rounded-xl"
-            data-island=""
-          >
-            <WorkbenchRoutePage />
-          </div>
-        </div>
-      ) : null}
+      <WorkbenchOverlay leftCornerWidth={leftCornerWidth} managed={managed} />
     </div>
   )
 }
@@ -611,7 +583,6 @@ function MobileWorkspaceContent({ children }: { children: React.ReactNode }) {
   const { mode, activePane } = useWorkspaceView()
   const { activateConversationPane } = useWorkspaceActions()
   const { isConversations } = useWorkbenchRoute()
-  const hasRouteStrip = useHasWorkbenchRouteStrip()
 
   const showConversation =
     mode === "conversation" || activePane === "conversation"
@@ -642,21 +613,7 @@ function MobileWorkspaceContent({ children }: { children: React.ReactNode }) {
           {children}
         </MobileWorkspacePanes>
       </KeptMountedSurface>
-      {!isConversations ? (
-        // Same canvas as the desktop overlay: conversation-identical background
-        // (opaque normally, transparent under a workspace background image).
-        <div className="absolute inset-0 z-40 flex flex-col bg-background ws-transparent-bg">
-          {hasRouteStrip ? (
-            <div className="flex h-10 shrink-0 items-stretch border-b border-border/50 ws-chrome-border">
-              <WorkbenchRouteStrip />
-              <div className="min-w-0 flex-1" />
-            </div>
-          ) : null}
-          <div className="min-h-0 flex-1">
-            <WorkbenchRoutePage />
-          </div>
-        </div>
-      ) : null}
+      <NarrowWorkbenchOverlay />
     </div>
   )
 }

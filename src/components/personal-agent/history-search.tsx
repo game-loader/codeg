@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import type { WorkbenchChromeActionsProps } from "@/components/workbench/workbench-content"
 import { usePrimaryAgent } from "@/contexts/personal-agent-context"
 import { useOptionalTasksView } from "@/contexts/tasks-view-context"
 import { useBackendApi } from "@/contexts/backend-client-context"
@@ -92,21 +93,25 @@ export function excerptParts(
   return out.filter((p) => p.text.length > 0)
 }
 
-/** The search button by the page's title. */
-export function HistorySearchButton() {
+/** The search button in the window's top-right chrome. */
+export function HistorySearchButton({
+  buttonClassName,
+  iconClassName,
+}: WorkbenchChromeActionsProps) {
   const t = useTranslations("PersonalAgent.history")
   const setOpen = usePersonalAgentUi((s) => s.setSearchOpen)
   return (
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="icon"
       data-pa-history-open
-      className="ms-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+      className={buttonClassName}
       onClick={() => setOpen(true)}
       title={t("open")}
       aria-label={t("open")}
     >
-      <Search className="size-3.5" />
-    </button>
+      <Search className={iconClassName} />
+    </Button>
   )
 }
 
@@ -362,7 +367,7 @@ export function HistorySearchDialog({ openers }: { openers: HistoryOpeners }) {
   )
 }
 
-const noRefetch = async () => {}
+const noop = () => {}
 
 /** The page's search, a hit opening where it is: the row in its
  *  assistant's conversation (as a followed notification does), the
@@ -375,7 +380,6 @@ export function PersonalAgentHistorySearch() {
   const primaryId = snapshot?.agent?.id ?? null
   const view = useOptionalTasksView()
   const tasks = useMemo(() => view?.tasks ?? [], [view?.tasks])
-  const refetch = view?.refetch ?? noRefetch
   const allFolders = useAssistantWorkspace((s) => s.allFolders)
   const folderNames = useMemo(() => {
     const map = new Map<number, string>()
@@ -384,7 +388,8 @@ export function PersonalAgentHistorySearch() {
   }, [allFolders])
   const { openDetail, dialogs } = useTaskDialogs({
     tasks,
-    refetch,
+    refreshTasks: view?.refreshTasks ?? noop,
+    addTask: view?.addTask ?? noop,
     folderNames,
     defaultFolderId: null,
   })

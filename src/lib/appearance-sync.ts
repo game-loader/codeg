@@ -6,12 +6,13 @@
  * The backend cannot read localStorage, so two things bridge it to a config
  * snapshot (see `src-tauri/src/commands/config_sync/appearance.rs`):
  *
- * - **Mirror**: whenever a synced key changes, the whole synced set is sent to
- *   the backend, which keeps it in one database row the `appearance` domain
- *   carries. A local desktop window also mirrors on launch (its localStorage is
- *   THE appearance of that machine); a browser does not, because in server mode
- *   every browser has its own appearance and merely opening one must not
- *   replace what the others set.
+ * - **Mirror**: whenever a synced key changes, the synced set is sent to the
+ *   backend with the names of the keys that changed. The backend keeps one
+ *   database row, which the `appearance` domain carries. A local desktop
+ *   window's localStorage is THE appearance of that machine: it replaces the
+ *   row, and also mirrors on launch. A browser or phone holds only what was set
+ *   on it: a codeg-server takes just the changed keys from it, a desktop app
+ *   takes nothing, and it does not mirror on launch.
  * - **Adopt**: a restore / import / rollback returns the applied values to the
  *   client that ran it, which writes them into localStorage and announces each
  *   one as a `storage` event — the path every provider already follows when
@@ -86,21 +87,29 @@ export function readSyncedAppearance(): AppearanceValues {
 type AppearanceTransport = {
   call(
     command: "config_sync_mirror_appearance",
-    args: { values: AppearanceValues }
+    args: { values: AppearanceValues; changed: string[] }
   ): Promise<unknown>
 }
 type ResolveTransport = () => AppearanceTransport
+
+// Outstanding edits and retries belong to the transport they were made on.
+const unsynced = new WeakMap<AppearanceTransport, Set<string>>()
 
 async function mirrorAppearanceNow(
   transport: AppearanceTransport,
   values: AppearanceValues
 ): Promise<void> {
   if (typeof window === "undefined") return
+  const changedKeys = unsynced.get(transport)
+  if (!changedKeys) return
+  const changed = [...changedKeys]
+  changedKeys.clear()
   try {
-    await transport.call("config_sync_mirror_appearance", { values })
+    await transport.call("config_sync_mirror_appearance", { values, changed })
   } catch (err) {
     // A mirror that failed only means the next snapshot carries the previous
-    // appearance; the next change retries.
+    // appearance; the next change retries, these keys included.
+    for (const key of changed) changedKeys.add(key)
     console.error("[appearance-sync] mirror failed", err)
   }
 }
@@ -116,7 +125,7 @@ const mirrorTimers = new WeakMap<
 
 /** Debounced: a slider drag or a colour picker writes many times a second. */
 export function scheduleAppearanceMirror(
-  delayMs = MIRROR_DELAY_MS,
+  keys: readonly string[],
   resolveTransport: ResolveTransport = getTransport
 ): void {
   if (typeof window === "undefined") return
@@ -127,6 +136,9 @@ export function scheduleAppearanceMirror(
     console.error("[appearance-sync] mirror failed", err)
     return
   }
+  const pending = unsynced.get(transport) ?? new Set<string>()
+  for (const key of keys) pending.add(key)
+  unsynced.set(transport, pending)
   // Both the destination and the edited values are fixed before the timer runs.
   const values = readSyncedAppearance()
   const timer = mirrorTimers.get(transport)
@@ -136,13 +148,13 @@ export function scheduleAppearanceMirror(
     setTimeout(() => {
       mirrorTimers.delete(transport)
       void mirrorAppearanceNow(transport, values)
-    }, delayMs)
+    }, MIRROR_DELAY_MS)
   )
 }
 
 /** Launch-time mirror: local desktop windows only (see the module comment). */
 export function mirrorAppearanceOnLaunch(): void {
-  if (isLocalDesktop()) scheduleAppearanceMirror()
+  if (isLocalDesktop()) scheduleAppearanceMirror([])
 }
 
 /**
@@ -185,7 +197,7 @@ export function adoptSyncedAppearance(
   resolveTransport?: ResolveTransport
 ): number {
   if (!values || typeof window === "undefined") return 0
-  let changed = 0
+  const changed: string[] = []
   for (const [key, raw] of Object.entries(values)) {
     if (!isSyncedAppearanceKey(key) || typeof raw !== "string") continue
     const value = clean(key, raw)
@@ -198,7 +210,7 @@ export function adoptSyncedAppearance(
     } catch {
       continue
     }
-    changed += 1
+    changed.push(key)
     // Other windows of this origin get a real `storage` event from the write
     // above; this one never does, so it is told the same way.
     window.dispatchEvent(
@@ -211,6 +223,6 @@ export function adoptSyncedAppearance(
       })
     )
   }
-  if (changed > 0) scheduleAppearanceMirror(MIRROR_DELAY_MS, resolveTransport)
-  return changed
+  if (changed.length > 0) scheduleAppearanceMirror(changed, resolveTransport)
+  return changed.length
 }

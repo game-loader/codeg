@@ -64,6 +64,12 @@ vi.mock("@/hooks/use-shortcut-settings", () => ({
     shortcuts: { send_message: "enter", newline_in_message: "shift+enter" },
   }),
 }))
+vi.mock("@/hooks/use-web-link", () => ({ useWebLinkDown: () => false }))
+vi.mock("@/lib/voice/use-composer-voice", async () => {
+  const { fakeVoice } = await import("./composer/voice/fake-voice")
+  const off = fakeVoice({ visible: false })
+  return { useComposerVoice: () => off }
+})
 vi.mock("@/hooks/use-agent-skills", () => ({ useAgentSkills: () => [] }))
 vi.mock("@/hooks/use-built-in-experts", () => ({ useBuiltInExperts: () => [] }))
 vi.mock("@/hooks/use-built-in-science", () => ({ useBuiltInScience: () => [] }))
@@ -116,6 +122,7 @@ vi.mock("./composer/rich-composer", async () => {
           ref,
           () => ({
             getEditor: () => editor,
+            beginDictation: () => null,
             getJSON: () => editor!.getJSON(),
             getText: () => serializeDocToText(editor!.state.doc),
             isEmpty: () => editor?.isEmpty ?? true,

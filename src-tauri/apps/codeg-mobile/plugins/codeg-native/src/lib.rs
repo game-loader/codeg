@@ -4,6 +4,9 @@
 //! - the system's share sheet and save dialog for a file in the app's cache
 //!   ([`CodegNative::share`], [`CodegNative::save`]);
 //! - the status bar's style for the page's theme ([`CodegNative::set_theme`]);
+//! - the screen kept on while a page records
+//!   ([`CodegNative::set_keep_awake`]), until it is turned off, another page
+//!   loads or the app goes to the background;
 //! - what the system's bars cover ([`CodegNative::insets`], Android: its
 //!   WebView gives no `env(safe-area-inset-*)` under edge-to-edge bars);
 //! - Android's back key: back in the computer's page while it can go back,
@@ -31,6 +34,8 @@
 //!   are decrypted and shown by the native side alone (iOS's notification
 //!   service extension, Android's messaging service), from the keys the app
 //!   keeps in the secure store.
+//! - Android's local network permission ([`CodegNative::local_network`]; iOS
+//!   asks by itself).
 //!
 //! The build script declares those links to the system: the app's
 //! associated domains (iOS) and its activity's intent filters (Android);
@@ -43,6 +48,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
+use tauri::webview::PageLoadEvent;
 use tauri::{Manager, Runtime};
 
 pub use tauri::plugin::mobile::PluginInvokeError;
@@ -70,6 +76,11 @@ struct Done {
 #[derive(Serialize)]
 struct ThemeArgs {
     dark: bool,
+}
+
+#[derive(Serialize)]
+struct KeepAwakeArgs {
+    on: bool,
 }
 
 #[derive(Serialize)]
@@ -206,6 +217,15 @@ impl<R: Runtime> CodegNative<R> {
         Ok(())
     }
 
+    /// Keeps the screen on, or lets it go off by itself again.
+    pub async fn set_keep_awake(&self, on: bool) -> Result<(), PluginInvokeError> {
+        let _: serde::de::IgnoredAny = self
+            .0
+            .run_mobile_plugin_async("setKeepAwake", KeepAwakeArgs { on })
+            .await?;
+        Ok(())
+    }
+
     pub async fn insets(&self) -> Result<Insets, PluginInvokeError> {
         self.0.run_mobile_plugin_async("insets", ()).await
     }
@@ -319,6 +339,32 @@ impl<R: Runtime> CodegNative<R> {
     }
 }
 
+#[cfg(target_os = "android")]
+#[derive(Serialize)]
+struct LocalNetworkArgs {
+    ask: bool,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Deserialize)]
+struct LocalNetwork {
+    allowed: bool,
+}
+
+#[cfg(target_os = "android")]
+impl<R: Runtime> CodegNative<R> {
+    /// Whether the app may reach devices on the local network, which Android
+    /// 17 and later leave to the user; `ask` asks them first when it may not
+    /// (the system stops showing the question after two refusals).
+    pub async fn local_network(&self, ask: bool) -> Result<bool, PluginInvokeError> {
+        let state: LocalNetwork = self
+            .0
+            .run_mobile_plugin_async("localNetwork", LocalNetworkArgs { ask })
+            .await?;
+        Ok(state.allowed)
+    }
+}
+
 pub trait CodegNativeExt<R: Runtime> {
     fn codeg_native(&self) -> &CodegNative<R>;
 }
@@ -338,6 +384,16 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             let handle = api.register_ios_plugin(init_plugin_codeg_native)?;
             app.manage(CodegNative(handle));
             Ok(())
+        })
+        // The page that kept the screen on is gone (another computer, the
+        // launcher, a reload), and cannot let it go any more.
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), PageLoadEvent::Started) {
+                let app = webview.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = app.codeg_native().set_keep_awake(false).await;
+                });
+            }
         })
         .build()
 }

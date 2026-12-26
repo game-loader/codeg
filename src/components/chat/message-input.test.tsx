@@ -34,6 +34,7 @@ import {
 } from "@/lib/session-attachment-events"
 import { listMachines, probeMachine } from "@/lib/machines"
 import type { DbConversationSummary } from "@/lib/types"
+import type { ComposerVoice } from "@/lib/voice/use-composer-voice"
 
 // MessageInput holds its RichComposer handle internally and does not forward a
 // ref, so capture that handle through a partial mock that still renders the real
@@ -68,9 +69,23 @@ vi.mock("./composer/rich-composer", async (importOriginal) => {
 // empty/send state), not a data test.
 vi.mock("@/hooks/use-shortcut-settings", () => ({
   useShortcutSettings: () => ({
-    shortcuts: { send_message: "enter", newline_in_message: "shift+enter" },
+    shortcuts: {
+      send_message: "enter",
+      newline_in_message: "shift+enter",
+      voice_input: "mod+shift+d",
+    },
   }),
 }))
+// Dictating itself is `message-input.voice.test.tsx`'s. Here voice input is
+// off, but where a test sets a dictation.
+const dictation = vi.hoisted(() => ({
+  current: null as ComposerVoice | null,
+}))
+vi.mock("@/lib/voice/use-composer-voice", async () => {
+  const { fakeVoice } = await import("./composer/voice/fake-voice")
+  const off = fakeVoice({ visible: false })
+  return { useComposerVoice: () => dictation.current ?? off }
+})
 // A vi.fn (not a bare arrow) so the `$` autocomplete tests can land the disk
 // scan mid-test; defaults to "no skills" for every other test in this file.
 const agentSkills = vi.hoisted(() => vi.fn(() => [] as unknown[]))
@@ -115,6 +130,8 @@ vi.mock("@/lib/platform", () => ({
   openFileDialog: vi.fn(),
   openUrl: platform.openUrl,
 }))
+const link = vi.hoisted(() => ({ down: false }))
+vi.mock("@/hooks/use-web-link", () => ({ useWebLinkDown: () => link.down }))
 vi.mock("@/lib/transport", () => ({
   getActiveRemoteConnectionId: () => null,
   isDesktop: () => false,
@@ -229,6 +246,7 @@ import type {
 } from "@/lib/types"
 
 import { MessageInput } from "./message-input"
+import { fakeVoice } from "./composer/voice/fake-voice"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import {
   COMPOSER_TEXT_LINE,
@@ -1085,6 +1103,31 @@ describe("MessageInput mid-turn send with no queue", () => {
     })
   })
 
+  it("keeps the draft while the link to the server is down, sending nothing", async () => {
+    const onSend = vi.fn()
+    const onEnqueue = vi.fn()
+    link.down = true
+    try {
+      const { view, editor } = await mountWithDraft({ onSend, onEnqueue })
+      expect(screen.getByTitle(MI.send)).toBeDisabled()
+      pressEnter(editor)
+      // Nor queued: that would go out by itself later.
+      view.rerender(tree({ onSend, onEnqueue, isPrompting: true }))
+      pressEnter(editor)
+      expect(onSend).not.toHaveBeenCalled()
+      expect(onEnqueue).not.toHaveBeenCalled()
+      expect(composerHandle.current?.getText()).toBe("12")
+
+      link.down = false
+      view.rerender(tree({ onSend, onEnqueue }))
+      expect(screen.getByTitle(MI.send)).toBeEnabled()
+      pressEnter(editor)
+      expect(onSend).toHaveBeenCalledTimes(1)
+    } finally {
+      link.down = false
+    }
+  })
+
   it("sends the held message once the turn is over", async () => {
     const onSend = vi.fn()
     const { view, editor } = await mountWithDraft({ onSend, isPrompting: true })
@@ -1378,13 +1421,47 @@ const AUTO_APPROVE_OPTION: SessionConfigOptionInfo = {
   kind: { type: "boolean", current_value: false },
 }
 
+/** Room for the settings chip's values, which it shows as many of as fit:
+ *  jsdom lays nothing out, and no width at all fits none. */
+function giveChipRoom() {
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.dataset.slot === "settings-slot" ? 300 : 0
+    }
+  )
+}
+
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: SETTINGS }))
   return screen.findByRole("dialog", { name: MSGS.agentSettings })
 }
 
+// A pick-one setting other than the model is a row (its title, then its value)
+// whose options open beside the panel.
+async function openSettingOptions(
+  user: ReturnType<typeof userEvent.setup>,
+  title: string
+) {
+  const popover = await openSettings(user)
+  await user.click(
+    within(popover).getByRole("button", { name: new RegExp(`^${title}, `) })
+  )
+  return popover
+}
+
 describe("MessageInput boolean config options", () => {
   afterEach(() => cleanup())
+
+  // The popover takes focus from the box, so opening it has to say the
+  // composer is in use itself: that is what reconnects a dropped session.
+  it("tells the host the composer is in use when the settings are opened", async () => {
+    const user = userEvent.setup()
+    const onFocus = vi.fn()
+    renderInput({ configOptions: [AUTO_APPROVE_OPTION], onFocus })
+    onFocus.mockClear()
+    await openSettings(user)
+    expect(onFocus).toHaveBeenCalledOnce()
+  })
 
   it("flips the option from a switch in the settings popover", async () => {
     const user = userEvent.setup()
@@ -1412,7 +1489,10 @@ describe("MessageInput boolean config options", () => {
 })
 
 describe("MessageInput selector loading placeholder", () => {
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
 
   it("shows a visible placeholder in the selector row while the session comes up", async () => {
     // Opening a historical conversation spends seconds with no selectors known.
@@ -1430,6 +1510,7 @@ describe("MessageInput selector loading placeholder", () => {
   })
 
   it("drops the placeholder as soon as the real options arrive", async () => {
+    giveChipRoom()
     const view = renderInput({
       configOptionsLoading: true,
       configOptions: [],
@@ -1468,7 +1549,10 @@ describe("MessageInput selector loading placeholder", () => {
 })
 
 describe("MessageInput settings popover", () => {
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
 
   it("selects a config option and stays open for the next change", async () => {
     const user = userEvent.setup()
@@ -1570,6 +1654,7 @@ describe("MessageInput settings popover", () => {
   })
 
   it("selects a legacy mode from the popover", async () => {
+    giveChipRoom()
     const user = userEvent.setup()
     const onModeChange = vi.fn()
     const { container } = renderInput({
@@ -1587,8 +1672,8 @@ describe("MessageInput settings popover", () => {
     expect(screen.getByRole("button", { name: SETTINGS })).toHaveTextContent(
       "Plan"
     )
-    const popover = await openSettings(user)
-    await user.click(within(popover).getByRole("button", { name: "Act" }))
+    const popover = await openSettingOptions(user, MSGS.modeLabel)
+    await user.click(within(popover).getByRole("button", { name: /^Act/ }))
     expect(onModeChange).toHaveBeenCalledWith("act")
   })
 })
@@ -3601,6 +3686,188 @@ describe("MessageInput one line ⇄ open", () => {
     expect(
       slot.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
+  })
+})
+
+describe("MessageInput voice input", () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+  })
+  afterEach(() => {
+    cleanup()
+    dictation.current = null
+    composerHandle.current = null
+    vi.restoreAllMocks()
+  })
+
+  const MI = enMessages.Folder.chat.messageInput
+
+  async function mount(
+    props: Partial<React.ComponentProps<typeof MessageInput>> = {}
+  ) {
+    const tree = () => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          configOptions={[AUTO_APPROVE_OPTION]}
+          {...props}
+        />
+      </NextIntlClientProvider>
+    )
+    const { container, rerender } = render(tree())
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    const frame = container.querySelector<HTMLElement>("[data-composer-shape]")!
+    return {
+      frame,
+      show: (voice: ComposerVoice | null) => {
+        dictation.current = voice
+        rerender(tree())
+      },
+      shape: () => frame.getAttribute("data-composer-shape"),
+      areas: () =>
+        (frame.firstElementChild as HTMLElement).style.gridTemplateAreas,
+      /** The parts there are, in the order they come. */
+      parts: () =>
+        Array.from(frame.firstElementChild!.children).map(
+          (part) => (part as HTMLElement).style.gridArea.split(" ")[0]
+        ),
+    }
+  }
+
+  it("shows nothing of it while it is off", async () => {
+    const { parts, shape } = await mount()
+    expect(shape()).toBe("line")
+    expect(parts()).toEqual(["editor", "plus", "ext", "capsule", "send"])
+  })
+
+  it("has the microphone left of send, in either shape", async () => {
+    dictation.current = fakeVoice()
+    const { parts, shape, areas, frame } = await mount()
+    const all = ["editor", "plus", "ext", "capsule", "mic", "send"]
+    act(() => composerHandle.current!.insertTextAtCursor("typed"))
+    expect(shape()).toBe("line")
+    expect(parts()).toEqual(all)
+    expect(areas()).toContain("capsule mic send")
+    expect(
+      frame.querySelector("[style*='grid-area: mic'] button")
+    ).not.toBeNull()
+    cleanup()
+
+    const open = await mount({
+      isEditingQueueItem: true,
+      editingItemId: "q1",
+      editingDraftText: "",
+      onSaveQueueEdit: vi.fn(),
+      onCancelQueueEdit: vi.fn(),
+    })
+    expect(open.shape()).toBe("open")
+    expect(open.parts()).toEqual(all)
+    expect(open.areas()).toContain("capsule mic send")
+  })
+
+  it("has the microphone in send's place while there is nothing to send", async () => {
+    dictation.current = fakeVoice()
+    const { parts } = await mount({ promptSuggestion: "Run the tests" })
+    const empty = ["editor", "plus", "ext", "capsule", "mic"]
+    // A suggested reply is not in the box yet.
+    expect(screen.getByText("Run the tests")).toBeInTheDocument()
+    expect(parts()).toEqual(empty)
+    act(() => composerHandle.current!.insertTextAtCursor("typed"))
+    expect(screen.getByTitle(MI.send)).toBeEnabled()
+    act(() => composerHandle.current!.clear())
+    expect(parts()).toEqual(empty)
+    fireEvent.paste(composerHandle.current!.getEditor()!.view.dom, {
+      clipboardData: {
+        files: [new File(["x"], "a.png", { type: "image/png" })],
+        items: [],
+        types: ["Files"],
+        getData: () => "",
+      },
+    })
+    await waitFor(() => expect(screen.getByTitle(MI.send)).toBeEnabled())
+  })
+
+  it("gives the buttons' row to the bar while dictating, all but send", async () => {
+    dictation.current = fakeVoice()
+    const { show, parts, shape, areas, frame } = await mount()
+    const handle = composerHandle.current!
+    const editorDom = handle.getEditor()!.view.dom
+    act(() => handle.insertTextAtCursor("typed"))
+
+    for (const phase of ["recording", "transcribing", "error"] as const) {
+      show(fakeVoice({ phase }))
+      expect(shape()).toBe("open")
+      expect(parts()).toEqual(["editor", "voice", "send"])
+      expect(areas()).toContain('"voice voice voice voice send"')
+      const bar = frame.querySelector("[data-voice-phase]")!
+      expect(bar).toHaveAttribute("data-voice-phase", phase)
+      // What Escape is the bar's in.
+      expect(bar.closest(".codeg-composer-chrome")).not.toBeNull()
+    }
+    // The same editor, with what is in it.
+    expect(handle.getEditor()!.view.dom).toBe(editorDom)
+
+    show(fakeVoice())
+    expect(shape()).toBe("line")
+    expect(editorDom.isConnected).toBe(true)
+    expect(handle.getText()).toBe("typed")
+  })
+
+  it("can send while dictating into an empty box", async () => {
+    dictation.current = fakeVoice()
+    const { show } = await mount()
+    expect(screen.queryByTitle(MI.send)).toBeNull()
+    show(fakeVoice({ phase: "recording" }))
+    expect(screen.getByTitle(MI.send)).toBeEnabled()
+    // The send is under way: not a second one, and nothing changed under it.
+    show(fakeVoice({ phase: "transcribing", sendPending: true }))
+    expect(screen.getByTitle(MI.send)).toBeDisabled()
+    await waitFor(() =>
+      expect(composerHandle.current!.getEditor()!.isEditable).toBe(false)
+    )
+    // Nothing is to come any more.
+    show(fakeVoice({ phase: "error", canRetry: true }))
+    expect(screen.queryByTitle(MI.send)).toBeNull()
+  })
+
+  it("offers to queue mid-turn while dictating, where a text would", async () => {
+    const turn = { isPrompting: true, onCancel: vi.fn(), onEnqueue: vi.fn() }
+    dictation.current = fakeVoice({ phase: "recording" })
+    await mount({ ...turn, onSteer: vi.fn() })
+    expect(screen.getByTitle(MI.cancel)).toBeInTheDocument()
+    expect(screen.getByTitle(MI.queueMessage)).toBeEnabled()
+    cleanup()
+
+    await mount(turn)
+    expect(screen.getByTitle(MI.cancel)).toBeInTheDocument()
+    expect(screen.queryByTitle(MI.queueMessage)).toBeNull()
+  })
+
+  it("loads the engine as a finger goes to the text", async () => {
+    const voice = fakeVoice()
+    dictation.current = voice
+    const onFocus = vi.fn()
+    await mount({ onFocus })
+    const dom = composerHandle.current!.getEditor()!.view.dom
+    act(() => dom.focus())
+    await waitFor(() => expect(onFocus).toHaveBeenCalled())
+    expect(voice.prewarm).not.toHaveBeenCalled()
+
+    act(() => dom.blur())
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query.includes("coarse"),
+          media: query,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        }) as unknown as MediaQueryList
+    )
+    act(() => dom.focus())
+    await waitFor(() => expect(voice.prewarm).toHaveBeenCalled())
   })
 })
 

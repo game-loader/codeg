@@ -90,7 +90,7 @@ function ThemeModeMirror() {
     }
     if (seen.current === (theme ?? "")) return
     seen.current = theme ?? ""
-    scheduleAppearanceMirror()
+    scheduleAppearanceMirror(["theme"])
   }, [theme])
   return null
 }

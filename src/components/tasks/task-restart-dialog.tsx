@@ -33,6 +33,7 @@ import {
   canContinueSession,
   TaskRequeueSessionSelect,
 } from "./task-requeue-session-select"
+import { useDictationSend } from "./use-dictation-send"
 import type { WorkTask } from "@/lib/types"
 
 export type TaskRestartKind = "retry" | "requeue"
@@ -77,6 +78,7 @@ export function TaskRestartDialog({
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const { shortcuts } = useShortcutSettings()
   const composerRef = useRef<TaskMessageComposerHandle>(null)
+  const dictation = useDictationSend()
   const [text, setText] = useState("")
   const [submitting, setSubmitting] = useState(false)
   /** Synchronous in-flight latch — see `submit`. */
@@ -181,6 +183,7 @@ export function TaskRestartDialog({
           ref={composerRef}
           agentType={target.agentType}
           folderPath={target.folderPath}
+          voiceOwner={open ? `task-restart:${task.id}` : null}
           defaultText={text}
           placeholder={
             isRetry
@@ -192,6 +195,7 @@ export function TaskRestartDialog({
           submitShortcut={shortcuts.send_message}
           newlineShortcut={shortcuts.newline_in_message}
           onChange={setText}
+          onDictation={dictation.onDictation}
           onSubmit={() => {
             // Mirrors the footer button exactly: in this dialog the send key
             // IS the primary, and once the warning is on screen the primary
@@ -237,7 +241,7 @@ export function TaskRestartDialog({
               is truthy — every restart would waive the guard. */}
           <Button
             type="button"
-            onClick={() => void submit(duplicate != null)}
+            onClick={() => dictation.send(() => void submit(duplicate != null))}
             disabled={submitting}
           >
             {duplicate

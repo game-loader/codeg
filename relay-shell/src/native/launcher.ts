@@ -45,6 +45,7 @@
  */
 import { h } from "../ui/dom.ts"
 import { icon, type IconName } from "../ui/icons.ts"
+import { codegMark } from "./mark.ts"
 import type { NativeKey, T } from "./i18n.ts"
 import {
   asCommandError,
@@ -57,6 +58,7 @@ import {
   type PendingImport,
   type RoutePreference,
   type ScanView,
+  type OpenProgress,
   type SrnHost,
   type SrnUser,
 } from "./ipc.ts"
@@ -303,6 +305,14 @@ const GENERIC_COPY: ErrorCopy = {
 
 export function errorCopy(code: string): ErrorCopy {
   return ERROR_COPY[code] ?? GENERIC_COPY
+}
+
+/** {@link errorCopy} in the words of the phone's own settings. */
+function errorCopyOn(platform: string | undefined, code: string): ErrorCopy {
+  const copy = errorCopy(code)
+  return code === "local_network" && platform === "android"
+    ? { ...copy, body: "error.localNetwork.bodyAndroid" }
+    : copy
 }
 
 /** Errors the system settings fix (a permission the app was refused). */
@@ -679,6 +689,24 @@ export class Launcher {
       row.status = "offline"
       this.backToList()
     }
+  }
+
+  /**
+   * The computer being opened was reached, and its page is downloaded to
+   * the phone (its first opening, or a new version): how many files of how
+   * many. From the list too, this is a wait worth a screen of its own.
+   */
+  progress({ id, done, total }: OpenProgress): void {
+    const host = this.state?.hosts.find((host) => host.id === id)
+    if (!host || !this.row(id).opening || total <= 0) return
+    if (this.screenNow.kind !== "opening") this.show({ kind: "opening", host })
+    const text = this.root.querySelector(".boot-text")
+    const bar = this.root.querySelector<HTMLElement>(".boot-progress")
+    if (!text || !bar) return
+    text.textContent = this.t("opening.downloading")
+    bar.hidden = false
+    const share = Math.round((Math.min(done, total) / total) * 100)
+    ;(bar.firstElementChild as HTMLElement).style.width = `${share}%`
   }
 
   private cancelOpen(host: HostView): void {
@@ -1151,30 +1179,35 @@ export class Launcher {
   }
 
   /**
-   * A computer opened on its own: the loading state its page starts with
-   * (the launcher's `index.html` and the app's `AppBootLoading` look the
-   * same), so they read as one wait. After a moment, which computer it is
-   * and the way to the list (CSS shows them).
+   * A computer being opened, on a screen of its own: what its page starts
+   * with (the icon and the name in the same place), so they read as one wait. After a
+   * moment, which computer it is and, later, the way to the list (CSS shows
+   * them). `progress` changes it in place.
    */
   private renderOpening(host: HostView): HTMLElement {
     const t = this.t
     return h(
       "main",
       { class: "boot" },
+      codegMark("boot-mark"),
+      h("p", { class: "boot-name", text: "Codeg" }),
       h(
         "div",
-        { class: "boot-mark" },
-        icon("loader", "boot-spinner"),
-        h("span", { text: "codeg" })
-      ),
-      h(
-        "div",
-        { class: "boot-more" },
+        { class: "boot-status", attrs: { role: "status" } },
         h("p", {
           class: "boot-text",
           text: t("opening.connecting", { name: host.name }),
         }),
-        this.button(t("opening.list"), "secondary", () => this.cancelOpen(host))
+        h(
+          "div",
+          { class: "boot-progress", attrs: { hidden: "" } },
+          h("div", {})
+        )
+      ),
+      h(
+        "div",
+        { class: "boot-list" },
+        this.button(t("error.back"), "ghost", () => this.cancelOpen(host))
       )
     )
   }
@@ -1446,7 +1479,7 @@ export class Launcher {
 
   private renderRowError(host: HostView, error: CommandError): HTMLElement {
     const t = this.t
-    const copy = errorCopy(error.code)
+    const copy = errorCopyOn(this.state?.platform, error.code)
     const vars = { name: host.name }
     // Through a relay, what to check is not the computer's address.
     let body = copy.body
@@ -1543,7 +1576,7 @@ export class Launcher {
     })
     let warning: HTMLElement | null = null
     if (error) {
-      const copy = errorCopy(error.code)
+      const copy = errorCopyOn(this.state?.platform, error.code)
       const vars = { name: values.address.trim() }
       warning = h(
         "div",
@@ -1715,7 +1748,7 @@ export class Launcher {
   /** A failure outside the list: loading it, or adding a computer. */
   private renderError(error: CommandError, retryScan: boolean): HTMLElement {
     const t = this.t
-    const copy = errorCopy(error.code)
+    const copy = errorCopyOn(this.state?.platform, error.code)
     // Which computer is not known yet when adding one failed.
     const vars = { name: t("error.someComputer") }
     const buttons: HTMLButtonElement[] = []

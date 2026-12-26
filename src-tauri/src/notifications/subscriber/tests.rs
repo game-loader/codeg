@@ -137,6 +137,7 @@ fn typed_failures_masking_end_turn_are_filtered_but_retry_warnings_can_recover()
                     actions: vec![],
                     resolved: false,
                     echoed_in_reply: false,
+                    echoed_text: None,
                 },
             },
         );
