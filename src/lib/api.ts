@@ -26,6 +26,7 @@ import {
   getServerBaseUrl,
 } from "./transport"
 import { isRemoteConfigurationChanged } from "./transport/remote-errors"
+import { trackWorkspaceDownload } from "./workspace-downloads"
 
 import {
   codegAuthHeaders,
@@ -921,6 +922,7 @@ export interface RemoteWorkspaceUploadPathsResult {
 
 export interface WorkspaceTransferProgress {
   transferId: string
+  requestId?: string
   connectionId?: number
   windowInstanceId?: string
   ownerWindowLabel?: string
@@ -947,7 +949,7 @@ type WorkspaceDownloadKind = "file" | "dir"
 
 /**
  * Sentinel return from a remote-desktop download path when the user
- * cancels the Tauri save dialog. Web mode never returns this — the
+ * cancels the Tauri save dialog or stops a transfer. Web mode never returns this — the
  * browser owns the download manager and there's no per-call cancel.
  */
 export const WORKSPACE_DOWNLOAD_CANCELLED = "cancelled" as const
@@ -5632,30 +5634,32 @@ export function createBackendApi(binding: BackendApiBinding) {
     if (!savePath) {
       return { status: WORKSPACE_DOWNLOAD_CANCELLED }
     }
-    let result: { transferId: string; bytes: number }
     try {
-      result = await shellTransport().call<{
-        transferId: string
-        bytes: number
-      }>(opts.endpoint, {
-        connectionId,
-        ...(configRevision ? { configRevision } : {}),
-        windowInstanceId,
-        rootPath: opts.rootPath,
-        path: opts.path,
+      const result = await trackWorkspaceDownload({
         savePath,
+        host: binding.name,
+        listen: listenWorkspaceTransferProgress,
+        cancel: cancelWorkspaceTransfer,
+        run: (requestId) =>
+          shellTransport().call(opts.endpoint, {
+            requestId,
+            connectionId,
+            ...(configRevision ? { configRevision } : {}),
+            windowInstanceId,
+            rootPath: opts.rootPath,
+            path: opts.path,
+            savePath,
+          }),
       })
-    } catch (err) {
-      if (isRemoteAuthenticationFailed(err)) {
-        onUnauthorized?.()
+      if (result.cancelled) return { status: WORKSPACE_DOWNLOAD_CANCELLED }
+      return {
+        status: "done",
+        savedPath: savePath,
+        bytes: result.bytes,
+        transferId: result.transferId,
       }
-      throw err
-    }
-    return {
-      status: "done",
-      savedPath: savePath,
-      bytes: result.bytes,
-      transferId: result.transferId,
+    } catch (err) {
+      handleRemoteShellError(err)
     }
   }
 
@@ -9014,6 +9018,7 @@ function getDefaultBackendApi() {
   const remote =
     remoteConnectionId !== null ? getActiveRemoteTransportConfig() : null
   return createBackendApi({
+    name: remote?.name,
     transport: getTransport(),
     shellTransport:
       remoteConnectionId !== null ? getShellTransport() : undefined,

@@ -14,6 +14,7 @@ import {
 import {
   ArrowUpCircle,
   CheckCircle2,
+  Download,
   Languages,
   Loader2,
   Power,
@@ -30,6 +31,10 @@ import { ReleaseNotes } from "@/components/settings/release-notes"
 import { SrnAccountCard } from "@/components/settings/srn-account-card"
 import { SettingsSection } from "@/components/shared/settings-section"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
+import {
+  setBackgroundDownloads,
+  useBackgroundDownloads,
+} from "@/hooks/use-background-downloads"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -114,6 +119,8 @@ export function SystemNetworkSettings() {
   const { languageSettings, languageSettingsLoaded, setLanguageSettings } =
     useAppI18n()
   const mobileUi = useMobileUi()
+  const backgroundDownloads = useBackgroundDownloads()
+  const tDownloads = useTranslations("MultiHost.downloads")
 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -716,6 +723,22 @@ export function SystemNetworkSettings() {
               </p>
             )}
           </SettingsSection>
+        )}
+
+        {!mobileUi && backendPlatform.isDesktop() && (
+          <SettingsSection
+            icon={Download}
+            title={tDownloads("background")}
+            description={tDownloads("backgroundHint")}
+            htmlFor="background-downloads"
+            control={
+              <Switch
+                id="background-downloads"
+                checked={backgroundDownloads}
+                onCheckedChange={setBackgroundDownloads}
+              />
+            }
+          />
         )}
 
         <CliAccessSettings />

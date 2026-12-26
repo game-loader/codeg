@@ -612,6 +612,9 @@ describe("SystemNetworkSettings — launch at login", () => {
 
     await screen.findByRole("heading", { name: "Network Proxy" })
     expect(screen.queryByLabelText("Launch at login")).not.toBeInTheDocument()
+    expect(
+      screen.queryByLabelText(enMessages.MultiHost.downloads.background)
+    ).not.toBeInTheDocument()
     expect(mockGetAutostart).not.toHaveBeenCalled()
   })
 
@@ -627,6 +630,10 @@ describe("SystemNetworkSettings — launch at login", () => {
 
     await screen.findByRole("heading", { name: "Network Proxy" })
     expect(screen.queryByLabelText("Launch at login")).not.toBeInTheDocument()
+    // Saving a remote file still targets this desktop.
+    expect(
+      screen.getByLabelText(enMessages.MultiHost.downloads.background)
+    ).toBeVisible()
     expect(mockGetAutostart).not.toHaveBeenCalled()
   })
 
@@ -640,6 +647,9 @@ describe("SystemNetworkSettings — launch at login", () => {
     renderWithIntl()
 
     const autostart = await screen.findByLabelText("Launch at login")
+    expect(
+      screen.getByLabelText(enMessages.MultiHost.downloads.background)
+    ).toBeVisible()
     expect(autostart).toHaveAttribute("role", "switch")
     expect(autostart).toHaveAttribute("data-state", "unchecked")
 
@@ -878,5 +888,8 @@ describe("SystemNetworkSettings — the phone's Settings tab", () => {
 
     await screen.findByRole("heading", { name: "Network Proxy" })
     expect(screen.queryByTestId("srn-account-card")).not.toBeInTheDocument()
+    expect(
+      screen.queryByLabelText(enMessages.MultiHost.downloads.background)
+    ).not.toBeInTheDocument()
   })
 })

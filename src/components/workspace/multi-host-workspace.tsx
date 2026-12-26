@@ -1,6 +1,7 @@
 "use client"
 
 import { BrowserEvalConfirm } from "@/components/browser/browser-eval-confirm"
+import { WorkspaceDownloads } from "@/components/layout/workspace-downloads"
 
 import {
   useCallback,
@@ -1153,6 +1154,7 @@ function WindowWorkspace({
             <X className="size-4" />
           </Button>
         )}
+        <WorkspaceDownloads />
         <Button
           size="icon"
           variant="ghost"

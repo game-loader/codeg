@@ -9,6 +9,7 @@ export type BackendKey = "local" | `remote:${number}`
 
 /** Values belong to one backend generation; never derive them from selection. */
 export interface BackendApiBinding {
+  readonly name?: string
   readonly transport: Transport
   readonly shellTransport?: Transport
   readonly remoteConnectionId?: number | null

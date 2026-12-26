@@ -24,6 +24,7 @@ export function createBackendClient(
     throw new Error("Backend key does not match its connection")
   }
   const binding: BackendApiBinding = Object.freeze({
+    name: options.name,
     transport: options.transport,
     shellTransport: options.shellTransport,
     remoteConnectionId,

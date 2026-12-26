@@ -2,6 +2,7 @@
 
 import { StatusBarStats } from "@/components/layout/status-bar-stats"
 import { StatusBarTasks } from "@/components/layout/status-bar-tasks"
+import { WorkspaceDownloads } from "@/components/layout/workspace-downloads"
 import { StatusBarAlerts } from "@/components/layout/status-bar-alerts"
 import { StatusBarMcp } from "@/components/layout/status-bar-mcp"
 import { StatusBarComputer } from "@/components/layout/status-bar-computer"
@@ -17,7 +18,11 @@ import {
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 
-export function StatusBar() {
+export function StatusBar({
+  showDownloads = false,
+}: {
+  showDownloads?: boolean
+}) {
   const isMobile = useIsMobile()
 
   if (isMobile) {
@@ -45,6 +50,7 @@ export function StatusBar() {
               keep the edge. Nothing while extensions are off. */}
           <StatusBarExtensions compact />
           <StatusBarUpdate autoOpen />
+          {showDownloads && <WorkspaceDownloads compact />}
           <CommandDropdown />
           {/* Narrow is a viewport width, not a browser: a desktop window
               shrunk below the breakpoint must still say whether remote
@@ -106,6 +112,7 @@ export function StatusBar() {
             items, which keep the edge. Nothing while extensions are off. */}
         <StatusBarExtensions />
         <StatusBarUpdate autoOpen />
+        {showDownloads && <WorkspaceDownloads compact />}
         <StatusBarTasks />
         {/* Command launcher (moved from the aux "session details" tab), taking
             the slot the old static branch label (StatusBarSessionInfo) held. */}

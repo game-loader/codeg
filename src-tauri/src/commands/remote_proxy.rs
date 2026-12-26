@@ -998,6 +998,7 @@ struct WorkspaceDownloadTicket {
 pub struct RemoteWorkspaceDownloadResult {
     pub transfer_id: String,
     pub bytes: u64,
+    pub cancelled: bool,
 }
 
 #[tauri::command]
@@ -1135,6 +1136,7 @@ pub async fn remote_upload_workspace_paths(
         emit_workspace_transfer_progress(
             &app,
             &owner,
+            None,
             WorkspaceTransferProgress {
                 transfer_id: transfer_id.clone(),
                 direction: TransferDirection::Upload,
@@ -1167,6 +1169,7 @@ pub async fn remote_upload_workspace_paths(
         emit_workspace_transfer_progress(
             &app,
             &owner,
+            None,
             WorkspaceTransferProgress {
                 transfer_id: transfer_id.clone(),
                 direction: TransferDirection::Upload,
@@ -1219,6 +1222,7 @@ async fn upload_one_workspace_path(
     emit_workspace_transfer_progress(
         app,
         owner,
+        None,
         WorkspaceTransferProgress {
             transfer_id: transfer_id.to_string(),
             direction: TransferDirection::Upload,
@@ -1301,6 +1305,7 @@ async fn upload_one_workspace_path(
     emit_workspace_transfer_progress(
         app,
         owner,
+        None,
         WorkspaceTransferProgress {
             transfer_id: transfer_id.to_string(),
             direction: TransferDirection::Upload,
@@ -1347,6 +1352,7 @@ fn file_upload_stream(
             emit_workspace_transfer_progress(
                 &app,
                 &owner,
+                None,
                 WorkspaceTransferProgress {
                     transfer_id,
                     direction: TransferDirection::Upload,
@@ -1393,19 +1399,26 @@ fn remote_transfer_owner(
 fn emit_workspace_transfer_progress(
     app: &AppHandle,
     owner: &RemoteTransferOwner,
+    request_id: Option<&str>,
     progress: WorkspaceTransferProgress,
 ) {
     #[derive(Clone, serde::Serialize)]
     struct OwnedProgress<'a> {
         #[serde(flatten)]
         owner: &'a RemoteTransferOwner,
+        #[serde(rename = "requestId", skip_serializing_if = "Option::is_none")]
+        request_id: Option<&'a str>,
         #[serde(flatten)]
         progress: WorkspaceTransferProgress,
     }
     let _ = app.emit_to(
         EventTarget::webview(&owner.window_label),
         WORKSPACE_TRANSFER_PROGRESS_EVENT,
-        OwnedProgress { owner, progress },
+        OwnedProgress {
+            owner,
+            request_id,
+            progress,
+        },
     );
 }
 
@@ -1435,6 +1448,7 @@ pub async fn remote_download_workspace_file(
     root_path: String,
     path: String,
     save_path: String,
+    request_id: Option<String>,
     window_instance_id: Option<String>,
     config_revision: Option<String>,
 ) -> Result<RemoteWorkspaceDownloadResult, AppCommandError> {
@@ -1449,6 +1463,7 @@ pub async fn remote_download_workspace_file(
         root_path,
         path,
         save_path,
+        request_id,
         window_instance_id,
         config_revision,
     )
@@ -1467,6 +1482,7 @@ pub async fn remote_download_workspace_dir(
     root_path: String,
     path: String,
     save_path: String,
+    request_id: Option<String>,
     window_instance_id: Option<String>,
     config_revision: Option<String>,
 ) -> Result<RemoteWorkspaceDownloadResult, AppCommandError> {
@@ -1481,6 +1497,7 @@ pub async fn remote_download_workspace_dir(
         root_path,
         path,
         save_path,
+        request_id,
         window_instance_id,
         config_revision,
     )
@@ -1499,6 +1516,7 @@ async fn remote_workspace_download_stream(
     root_path: String,
     path: String,
     save_path: String,
+    request_id: Option<String>,
     window_instance_id: Option<String>,
     config_revision: Option<String>,
 ) -> Result<RemoteWorkspaceDownloadResult, AppCommandError> {
@@ -1513,6 +1531,26 @@ async fn remote_workspace_download_stream(
     let custom_headers = conn.headers.to_header_map();
     let (transfer_id, cancel_token) = transfers.register_remote_transfer(owner.clone()).await;
     drop(guard);
+    // A caller can start two downloads to the same path. Correlate by the
+    // request, but retain the native transfer id for ownership and cancellation.
+    let report = |state, loaded, total, error| {
+        emit_workspace_transfer_progress(
+            &app,
+            &owner,
+            request_id.as_deref(),
+            WorkspaceTransferProgress {
+                transfer_id: transfer_id.clone(),
+                direction: TransferDirection::Download,
+                loaded,
+                total,
+                state,
+                path: Some(save_path.clone()),
+                error,
+            },
+        );
+    };
+    // Hand the UI a cancellation handle even while waiting for a slot or ticket.
+    report(TransferState::Running, 0, None, None);
     let transfer = binding.run(async {
         let _permit = transfers
             .remote_download_semaphore
@@ -1577,19 +1615,8 @@ async fn remote_workspace_download_stream(
             return remote_error_from_response(status, response).await;
         }
         let total = response.content_length();
-        emit_workspace_transfer_progress(
-            &app,
-            &owner,
-            WorkspaceTransferProgress {
-                transfer_id: transfer_id.clone(),
-                direction: TransferDirection::Download,
-                loaded: 0,
-                total,
-                state: TransferState::Running,
-                path: Some(save_path.clone()),
-                error: None,
-            },
-        );
+        let mut last_update = std::time::Instant::now();
+        report(TransferState::Running, 0, total, None);
         let stream = response.bytes_stream().map(|chunk| {
             chunk.map_err(|e| {
                 AppCommandError::network("Failed to read remote download stream")
@@ -1602,39 +1629,21 @@ async fn remote_workspace_download_stream(
             &transfer_id,
             cancel_token.clone(),
             |loaded| {
-                emit_workspace_transfer_progress(
-                    &app,
-                    &owner,
-                    WorkspaceTransferProgress {
-                        transfer_id: transfer_id.clone(),
-                        direction: TransferDirection::Download,
-                        loaded,
-                        total,
-                        state: TransferState::Running,
-                        path: Some(save_path.clone()),
-                        error: None,
-                    },
-                );
+                // A fast LAN can deliver thousands of chunks per second.
+                // Keep the webview responsive; completion always reports the exact size.
+                if last_update.elapsed() >= Duration::from_millis(100) {
+                    report(TransferState::Running, loaded, total, None);
+                    last_update = std::time::Instant::now();
+                }
             },
         )
         .await?;
 
-        emit_workspace_transfer_progress(
-            &app,
-            &owner,
-            WorkspaceTransferProgress {
-                transfer_id: transfer_id.clone(),
-                direction: TransferDirection::Download,
-                loaded: bytes,
-                total,
-                state: TransferState::Done,
-                path: Some(save_path.clone()),
-                error: None,
-            },
-        );
+        report(TransferState::Done, bytes, total, None);
         Ok(RemoteWorkspaceDownloadResult {
             transfer_id: transfer_id.clone(),
             bytes,
+            cancelled: false,
         })
     });
     let result = tokio::select! {
@@ -1643,28 +1652,19 @@ async fn remote_workspace_download_stream(
         result = transfer => result,
     };
 
+    transfers.finish_transfer(&transfer_id).await;
     if let Err(err) = &result {
         let _ = tokio::fs::remove_file(partial_download_path(&save_path, &transfer_id)).await;
-        let state = if cancel_token.is_cancelled() {
-            TransferState::Cancelled
-        } else {
-            TransferState::Error
-        };
-        emit_workspace_transfer_progress(
-            &app,
-            &owner,
-            WorkspaceTransferProgress {
-                transfer_id: transfer_id.clone(),
-                direction: TransferDirection::Download,
-                loaded: 0,
-                total: None,
-                state,
-                path: Some(save_path),
-                error: Some(err.message.clone()),
-            },
-        );
+        if cancel_token.is_cancelled() {
+            report(TransferState::Cancelled, 0, None, None);
+            return Ok(RemoteWorkspaceDownloadResult {
+                transfer_id,
+                bytes: 0,
+                cancelled: true,
+            });
+        }
+        report(TransferState::Error, 0, None, Some(err.message.clone()));
     }
-    transfers.finish_transfer(&transfer_id).await;
     result
 }
 

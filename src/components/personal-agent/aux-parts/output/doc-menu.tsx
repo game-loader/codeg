@@ -27,19 +27,12 @@ import {
 } from "@/components/ui/context-menu"
 import { VSCodeIcon } from "@/components/vscode-icon"
 import {
-  downloadWorkspaceFile,
-  isWorkspaceFileApiAvailable,
-  openInCode,
-  WORKSPACE_DOWNLOAD_CANCELLED,
-} from "@/lib/api"
+  useBackendApi,
+  useBackendPlatform,
+} from "@/contexts/backend-client-context"
+import { WORKSPACE_DOWNLOAD_CANCELLED } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { joinFsPath } from "@/lib/path-utils"
-import {
-  isLocalDesktop,
-  isRemoteDesktopWindow,
-  openLocalFile,
-  revealItemInDir,
-} from "@/lib/platform"
 
 import { baseName } from "./outcome"
 
@@ -112,6 +105,14 @@ export function FileMenuItems({
   const t = useTranslations("Folder.fileTreeTab")
   const tCommon = useTranslations("Folder.common")
   const tFile = useTranslations("Folder.chat.fileActions")
+  const { downloadWorkspaceFile, isWorkspaceFileApiAvailable, openInCode } =
+    useBackendApi()
+  const {
+    isLocalDesktop,
+    isRemoteDesktopWindow,
+    openLocalFile,
+    revealItemInDir,
+  } = useBackendPlatform()
   // The file is on this machine: the system's own apps can reach it.
   const local = isLocalDesktop()
 
