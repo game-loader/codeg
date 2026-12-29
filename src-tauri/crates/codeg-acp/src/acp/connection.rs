@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 #[path = "mid_turn_prompts.rs"]
 mod mid_turn_prompts;
+#[path = "codex_turn_recovery.rs"]
+mod codex_turn_recovery;
 
 use agent_client_protocol::schema::v1::{
     AuthMethod, AuthenticateRequest, CancelNotification,
@@ -3469,6 +3471,12 @@ pub async fn spawn_agent_connection(
                 &crate::parsers::AgentEnv::from_overrides(runtime_env.clone()),
             ),
         );
+    }
+    if agent_type == AgentType::Codex {
+        let env = crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch);
+        initial_state.codex_history = Some(Arc::new(crate::parsers::codex::CodexParser::for_env(
+            &crate::parsers::AgentEnv::from_overrides(env.into_owned()),
+        )));
     }
     if agent_type == AgentType::KimiCode {
         initial_state.kimi_sessions_dir = Some(
@@ -19532,6 +19540,16 @@ async fn run_conversation_loop(
                         continue;
                     }
                 }
+                let codex_recovery = if agent_type == AgentType::Codex && receipt.is_none() {
+                    codex_turn_recovery::Watch::new(
+                        state.read().await.codex_history.clone(),
+                        &sid.0,
+                        turn_started_at_ms,
+                        &prompt_blocks,
+                    )
+                } else {
+                    None
+                };
                 let prompt_request = PromptRequest::new(sid.clone(), prompt_blocks);
                 // Snapshot the stderr write position BEFORE the request is
                 // dispatched. An agent that fails the moment the prompt lands
@@ -20959,6 +20977,22 @@ async fn run_conversation_loop(
                                     );
                                 }
                                 _ => {}
+                            }
+                        }
+                        // Last in this biased select: a real reply, Stop or any
+                        // update wins, cancelling the check and its quiet window.
+                        Some((turn_id, answer)) = codex_turn_recovery::check(codex_recovery.as_ref(), state),
+                            if codex_recovery.is_some() && mid_turn.is_empty() => {
+                            if codex_turn_recovery::finish(
+                                state, emitter, perms, &cb_state, &sid.0, &turn_id, &answer,
+                            ).await {
+                                // The adapter may still serialize new prompts
+                                // behind its missing answer. Release its writer
+                                // lock so the next send can resume from disk.
+                                if crate::acp::ext_bridge::is_installed() {
+                                    host_tool_queue.close();
+                                }
+                                return Ok(None);
                             }
                         }
                     }
@@ -24400,6 +24434,14 @@ fn codex_subagent_settle_event(launch_id: &str, launch_input: &str, kind: &str) 
 /// (#935). Before it they kept working after a Stop, out of the user's sight.
 const CODEX_STOP_ENDS_SUBAGENTS_MIN_VERSION: &str = "2.18.0";
 
+fn codex_launch_is_live(s: &SessionState, launch_id: &str) -> bool {
+    s.active_tool_calls.get(launch_id).is_some_and(|call| {
+        call.input.as_ref().is_none_or(|input| {
+            input.get(crate::parsers::codex::CODEX_SUBAGENT_STATE_KEY).is_none()
+        })
+    })
+}
+
 /// On a Stop, mark this turn's still-running codex sub-agents as interrupted.
 ///
 /// codex-acp interrupts them with the turn but reports nothing about it
@@ -24432,15 +24474,7 @@ async fn interrupt_codex_subagent_launches(
             state,
             emitter,
             codex_subagent_settle_event(launch_id, launch_input, "interrupted"),
-            |s| {
-                s.active_tool_calls.get(launch_id).is_some_and(|call| {
-                    call.input.as_ref().is_none_or(|input| {
-                        input
-                            .get(crate::parsers::codex::CODEX_SUBAGENT_STATE_KEY)
-                            .is_none()
-                    })
-                })
-            },
+            |s| codex_launch_is_live(s, launch_id),
         )
         .await;
     }
@@ -59601,6 +59635,118 @@ mod tests {
             }),
             serde_json::json!({}),
         )
+    }
+
+    async fn stalled_codex_prompt(dir: &Path, streamed: &str) -> GrokLoop {
+        let mut codex = GrokLoop::start_for(
+            GrokScript {
+                in_turn: vec![
+                    codex_status("active", &[]),
+                    grok_chunk("agent_message_chunk", streamed, None),
+                    codex_status("idle", &[]),
+                    grok_barrier(),
+                ],
+                hold_response: true,
+                ..Default::default()
+            },
+            AgentType::Codex,
+        )
+        .await;
+        codex.state.write().await.codex_history = Some(Arc::new(
+            crate::parsers::codex::CodexParser::with_base_dir(dir.to_owned()),
+        ));
+        codex.prompt("run").await;
+        codex.until_barrier().await;
+        codex
+    }
+
+    fn record_codex_success(dir: &Path) {
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let mut records = String::new();
+        for payload in [
+            serde_json::json!({"type":"task_started","turn_id":"t1"}),
+            serde_json::json!({"type":"item_completed","turn_id":"t1","thread_id":"s1",
+                "item":{"type":"UserMessage","content":[{"type":"text","text":"run"}]}}),
+            serde_json::json!({"type":"task_complete","turn_id":"t1","last_agent_message":"done"}),
+        ] {
+            records.push_str(
+                &serde_json::json!({
+                    "timestamp":timestamp,"type":"event_msg","payload":payload
+                })
+                .to_string(),
+            );
+            records.push('\n');
+        }
+        std::fs::write(dir.join("rollout-2026-12-29T10-11-43-s1.jsonl"), records).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn codex_recovers_a_lost_prompt_response_and_retires_the_adapter() {
+        for streamed in ["do", "done"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut codex = stalled_codex_prompt(dir.path(), streamed).await;
+            record_codex_success(dir.path());
+            tokio::time::advance(codex_turn_recovery::QUIET).await;
+            codex.after_turn_end().await;
+            let s = codex.state.read().await;
+            assert_eq!(s.last_assistant_text.as_deref(), Some("done"));
+            assert_eq!(s.turns_completed, 1);
+            assert!(!s.turn_in_flight);
+            assert!(s.disconnecting);
+            assert_eq!(turn_completes(&codex.seen)[0].1, "end_turn");
+            drop(s);
+            codex.release_response();
+            codex.shutdown().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn codex_real_response_during_recovery_keeps_the_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut codex = stalled_codex_prompt(dir.path(), "done").await;
+        record_codex_success(dir.path());
+        tokio::time::advance(codex_turn_recovery::QUIET).await;
+        codex.release_response();
+        codex.after_turn_end().await;
+        tokio::time::advance(codex_turn_recovery::CONFIRM).await;
+        let state = codex.state.read().await;
+        assert!(!state.disconnecting);
+        assert_eq!(state.turns_completed, 1);
+        drop(state);
+        codex.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn codex_idle_and_silence_never_end_a_live_prompt_or_override_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut codex = stalled_codex_prompt(dir.path(), "still working").await;
+        tokio::time::sleep(codex_turn_recovery::QUIET * 2).await;
+        assert!(codex.state.read().await.turn_in_flight);
+        codex.state.write().await.pending_permission =
+            Some(crate::acp::session_state::PendingPermissionState {
+                request_id: "req".into(),
+                tool_call_id: "call".into(),
+                tool_call: serde_json::json!({}),
+                options: vec![],
+                created_at: chrono::Utc::now(),
+                queued: 0,
+            });
+        record_codex_success(dir.path());
+        tokio::time::sleep(codex_turn_recovery::QUIET * 2).await;
+        {
+            let mut s = codex.state.write().await;
+            assert!(s.turn_in_flight);
+            s.pending_permission = None;
+            s.delegated_children.insert("running-child".into());
+        }
+        tokio::time::sleep(codex_turn_recovery::QUIET * 2).await;
+        assert!(codex.state.read().await.turn_in_flight);
+        codex.state.write().await.delegated_children.clear();
+        codex.send(ConnectionCommand::Cancel).await;
+        codex.after_turn_end().await;
+        assert_eq!(turn_completes(&codex.seen)[0].1, "cancelled");
+        codex.release_response();
+        codex.shutdown().await;
     }
 
     #[tokio::test]

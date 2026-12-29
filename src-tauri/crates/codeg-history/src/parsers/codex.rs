@@ -23,12 +23,13 @@ use crate::parsers::{
     AgentParser, ParseError,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexText {
     Display,
     Fork,
 }
 
+#[derive(Debug)]
 pub struct CodexParser {
     base_dir: PathBuf,
     text: CodexText,
@@ -429,6 +430,93 @@ impl CodexParser {
             })
             .max_by(|(a, _), (b, _)| a.cmp(b))
             .map(|(_, path)| path)
+    }
+
+    /// Evidence for a lost ACP response, never a general history lookup.
+    /// Require the *last* record to close the very turn this request opened.
+    /// In particular neither a previous answer nor an intermediate assistant
+    /// message (even a final_answer before a failing hook) is sufficient.
+    pub fn completed_prompt_since(
+        &self,
+        thread_id: &str,
+        since_ms: u64,
+        first_text: &str,
+    ) -> Option<(String, String)> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let path = self.find_current_rollout(thread_id)?;
+        let mut file = fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        // A quiet command may still be running. Check just the tail before
+        // looking for the opening turn, never parse the entire conversation.
+        let mut tail = Vec::new();
+        file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024)))
+            .ok()?;
+        file.by_ref().take(256 * 1024).read_to_end(&mut tail).ok()?;
+        let last = tail.strip_suffix(b"\n")?.rsplit(|&b| b == b'\n').next()?;
+        let end: serde_json::Value = serde_json::from_slice(last).ok()?;
+        let done = &end["payload"];
+        let turn_id = done["turn_id"].as_str()?;
+        let answer = done["last_agent_message"].as_str()?;
+        let since = i64::try_from(since_ms).ok()?;
+        if end["type"] != "event_msg"
+            || done["type"] != "task_complete"
+            || !done["error"].is_null()
+            || turn_id.is_empty()
+            || answer.trim().is_empty()
+            || parse_codex_timestamp(&end)?.timestamp_millis() < since
+        {
+            return None;
+        }
+
+        // Read only this rollout, not a fork's inherited records. If the
+        // opening is outside our budget leave the original request alone.
+        const MAX_TURN: u64 = 16 * 1024 * 1024;
+        let offset = len.saturating_sub(MAX_TURN);
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut bytes = Vec::new();
+        file.by_ref().take(MAX_TURN).read_to_end(&mut bytes).ok()?;
+        if file.metadata().ok()?.len() != len || !bytes.ends_with(&tail) {
+            return None;
+        }
+        let mut matched = false;
+        for line in bytes.strip_suffix(b"\n")?.rsplit(|&b| b == b'\n').skip(1) {
+            let line = std::str::from_utf8(line).ok()?;
+            if !line.contains("\"task_started\"")
+                && !line.contains("\"UserMessage\"")
+                && !line.contains("\"turn_aborted\"")
+                && !line.contains("\"task_complete\"")
+            {
+                continue;
+            }
+            let record: serde_json::Value = serde_json::from_str(line).ok()?;
+            if record["type"] != "event_msg" {
+                continue;
+            }
+            let event = &record["payload"];
+            match event["type"].as_str()? {
+                "task_complete" | "turn_aborted" => return None,
+                "item_completed" if event["item"]["type"] == "UserMessage" => {
+                    // Walking backwards: the first user message (not a steer)
+                    // must carry our prompt. Images can interleave text blocks.
+                    matched = event["turn_id"] == turn_id
+                        && event["thread_id"].as_str().is_none_or(|id| id == thread_id)
+                        && event["item"]["content"]
+                            .as_array()?
+                            .iter()
+                            .find_map(|part| part["text"].as_str())
+                            == Some(first_text);
+                }
+                "task_started" => {
+                    return (matched
+                        && event["turn_id"] == turn_id
+                        && parse_codex_timestamp(&record)?.timestamp_millis() >= since)
+                        .then(|| (turn_id.to_string(), answer.to_string()));
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Fold what this thread's sub-agents spent into its turns.
@@ -8839,6 +8927,65 @@ mod tests {
         let dir = sessions_dir.join("2026").join("09").join("21");
         fs::create_dir_all(&dir).expect("create rollout dir");
         fs::write(dir.join(file_name), format!("{}\n", lines.join("\n"))).expect("write rollout");
+    }
+
+    #[test]
+    fn completed_prompt_requires_its_own_successful_uninterrupted_turn_at_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let parser = CodexParser::with_base_dir(dir.path().to_owned());
+        let path = dir.path().join("rollout-2026-12-29T10-11-43-s1.jsonl");
+        let record = |payload| {
+            serde_json::json!({
+                "timestamp":"2026-12-29T02:11:43.805Z", "type":"event_msg", "payload":payload
+            })
+            .to_string()
+        };
+        let start = record(serde_json::json!({"type":"task_started","turn_id":"t1"}));
+        let user = record(serde_json::json!({
+            "type":"item_completed","thread_id":"s1","turn_id":"t1",
+            "item":{"type":"UserMessage","content":[{"type":"text","text":"run"},{"type":"image"}]}
+        }));
+        let done =
+            serde_json::json!({"type":"task_complete","turn_id":"t1","last_agent_message":"done"});
+        let prefix = format!("{start}\n{user}\n");
+        let complete = format!("{prefix}{}\n", record(done.clone()));
+        let read = || parser.completed_prompt_since("s1", 1798510303782, "run");
+        fs::write(&path, &complete).unwrap();
+        assert_eq!(read(), Some(("t1".into(), "done".into())));
+        assert!(parser
+            .completed_prompt_since("s1", 1798510303806, "run")
+            .is_none());
+        assert!(parser
+            .completed_prompt_since("s1", 0, "another prompt")
+            .is_none());
+        assert!(parser.completed_prompt_since("s2", 0, "run").is_none());
+        for (key, value) in [
+            ("error", "failed"),
+            ("turn_id", "other"),
+            ("last_agent_message", " "),
+            ("type", "turn_aborted"),
+        ] {
+            let mut invalid = done.clone();
+            invalid[key] = value.into();
+            fs::write(&path, format!("{prefix}{}\n", record(invalid))).unwrap();
+            assert!(read().is_none(), "{key}");
+        }
+        for suffix in ["", "{", &start] {
+            fs::write(&path, format!("{}{suffix}", complete.trim_end())).unwrap();
+            assert!(read().is_none());
+        }
+        fs::write(&path, format!("{complete}{start}\n")).unwrap();
+        assert!(read().is_none());
+        fs::write(&path, complete).unwrap();
+        fs::write(
+            dir.path().join("rollout-2026-12-29T10-12-00-s1_r2.jsonl"),
+            prefix,
+        )
+        .unwrap();
+        assert!(
+            read().is_none(),
+            "the old rollout cannot settle a rewound session"
+        );
     }
 
     /// Every revert adds a rollout, and a revert inside the previous revert's

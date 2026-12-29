@@ -733,6 +733,8 @@ pub struct SessionState {
     pub antigravity_skip_cancels_turn: bool,
     /// Configured Gemini home for this launch's trajectory (backend only).
     pub antigravity_sessions_dir: Option<std::path::PathBuf>,
+    /// Only the built-in Codex has a native rollout for this session id.
+    pub codex_history: Option<Arc<crate::parsers::codex::CodexParser>>,
     /// Where the built-in Kimi Code of this launch keeps its sessions, read for
     /// what its turn end leaves out (`connection.rs::kimi_stop_reason`).
     /// Backend-only.
@@ -1184,6 +1186,7 @@ impl SessionState {
             antigravity_interactions: agent_type == AgentType::Antigravity,
             antigravity_skip_cancels_turn: false,
             antigravity_sessions_dir: None,
+            codex_history: None,
             kimi_sessions_dir: None,
             antigravity_reconcile_at: None,
             native_steering: None,
